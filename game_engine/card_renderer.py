@@ -467,13 +467,13 @@ def _make_circular_avatar(avatar_bytes: bytes | None, initials: str, size: int =
 def _seat_positions_for_count(count: int) -> list[tuple[int, int]]:
     """Return balanced, symmetric (x, y) seat positions around the 900x1200 vertical table."""
     bottom_c = (450, 1105)
-    bottom_l = (168, 1015)
-    bottom_r = (732, 1015)
-    mid_l = (158, 825)
-    mid_r = (742, 825)
-    upper_l = (168, 635)
-    upper_r = (732, 635)
-    top_l = (172, 445)
+    bottom_l = (152, 1015)
+    bottom_r = (748, 1015)
+    mid_l = (146, 825)
+    mid_r = (754, 825)
+    upper_l = (152, 635)
+    upper_r = (748, 635)
+    top_l = (156, 445)
 
     layouts: dict[int, list[tuple[int, int]]] = {
         1: [bottom_c],
@@ -525,10 +525,11 @@ def _draw_table_base(table: TableState, show_ticker: bool = True) -> Image.Image
     else:
         draw = ImageDraw.Draw(canvas)
 
-    # Top-left Mode & Boot ribbon
-    mode_lbl = f"{table.config.variation.upper()}  •  BOOT {table.config.boot_amount:,}"
-    draw.rounded_rectangle((20, 18, 290, 56), radius=14, fill=(15, 23, 42, 225), outline="#D4AF37", width=2)
-    draw.text((155, 37), mode_lbl, fill="#FDE68A", font=get_font(16, bold=True), anchor="mm")
+    # Top-left Mode & Boot ribbon (shown during active play, omitted on Showdown)
+    if show_ticker:
+        mode_lbl = f"{table.config.variation.upper()}  •  BOOT {table.config.boot_amount:,}"
+        draw.rounded_rectangle((20, 18, 290, 56), radius=14, fill=(15, 23, 42, 225), outline="#D4AF37", width=2)
+        draw.text((155, 37), mode_lbl, fill="#FDE68A", font=get_font(16, bold=True), anchor="mm")
 
     # 3D Center Pot Plaque on the emerald felt
     cx, cy = w // 2, 785
@@ -537,53 +538,51 @@ def _draw_table_base(table: TableState, show_ticker: bool = True) -> Image.Image
     shadow_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow_layer)
     if is_high_pot:
-        sd.rounded_rectangle((cx - 200, cy - 92, cx + 200, cy + 92), radius=30, fill=(245, 158, 11, 70))
-    sd.rounded_rectangle((cx - 182, cy - 74, cx + 188, cy + 92), radius=26, fill=(0, 0, 0, 150))
+        sd.rounded_rectangle((cx - 166, cy - 92, cx + 166, cy + 92), radius=30, fill=(245, 158, 11, 70))
+    sd.rounded_rectangle((cx - 150, cy - 74, cx + 156, cy + 92), radius=26, fill=(0, 0, 0, 150))
     shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=9))
     canvas.alpha_composite(shadow_layer)
     draw = ImageDraw.Draw(canvas)
 
     # 3D Bevelled metallic gold rim + deep emerald glass face
-    draw.rounded_rectangle((cx - 188, cy - 82, cx + 188, cy + 84), radius=26, fill="#78350F", outline="#FDE68A", width=2)
+    draw.rounded_rectangle((cx - 156, cy - 82, cx + 156, cy + 84), radius=26, fill="#78350F", outline="#FDE68A", width=2)
     draw.rounded_rectangle(
-        (cx - 184, cy - 82, cx + 184, cy + 78),
+        (cx - 152, cy - 82, cx + 152, cy + 78),
         radius=24,
         fill=(6, 32, 24, 240),
         outline="#FDE68A" if is_high_pot else "#D4AF37",
         width=3,
     )
-    # Glossy top highlight strip
-    draw.rounded_rectangle((cx - 170, cy - 76, cx + 170, cy - 52), radius=14, fill=(255, 255, 255, 18))
 
-    red_stack = _get_element_sprite("chip_red", 54)
-    blue_stack = _get_element_sprite("chip_blue", 48)
-    vip_stack = _get_element_sprite("chip_vip", 34)
+    red_stack = _get_element_sprite("chip_red", 48)
+    blue_stack = _get_element_sprite("chip_blue", 44)
+    vip_stack = _get_element_sprite("chip_vip", 30)
     if red_stack and blue_stack:
-        canvas.alpha_composite(blue_stack, (cx - 166, cy - 56))
-        canvas.alpha_composite(red_stack, (cx - 142, cy - 52))
+        canvas.alpha_composite(blue_stack, (cx - 140, cy - 56))
+        canvas.alpha_composite(red_stack, (cx - 118, cy - 52))
         if vip_stack:
-            canvas.alpha_composite(vip_stack, (cx - 122, cy - 30))
+            canvas.alpha_composite(vip_stack, (cx - 100, cy - 32))
     else:
-        _draw_chip_cluster(draw, cx - 130, cy - 34)
+        _draw_chip_cluster(draw, cx - 108, cy - 34)
 
-    draw.text((cx + 22, cy - 38), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(38, bold=True), anchor="mm")
+    draw.text((cx + 26, cy - 38), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(33, bold=True), anchor="mm")
     draw.text(
         (cx, cy + 2),
-        f"Boot: {table.config.boot_amount:,}  •  Chaal: {table.current_stake * 2:,}  •  Rd #{table.round_number}",
+        f"Boot: {table.config.boot_amount:,} • Chaal: {table.current_stake * 2:,} • Rd #{table.round_number}",
         fill="#E2E8F0",
-        font=get_font(17, bold=True),
+        font=get_font(15, bold=True),
         anchor="mm",
     )
 
     # Pot Limit progress bar
     if table.config.pot_limit > 0:
         ratio = min(1.0, table.pot / max(1, table.config.pot_limit))
-        bx0, by0, bx1, by1 = cx - 148, cy + 22, cx + 148, cy + 38
+        bx0, by0, bx1, by1 = cx - 124, cy + 22, cx + 124, cy + 36
         draw.rounded_rectangle((bx0, by0, bx1, by1), radius=8, fill="#1E293B")
         fill_w = max(10, int((bx1 - bx0) * ratio))
         bar_col = "#EF4444" if ratio >= 0.85 else "#10B981"
         draw.rounded_rectangle((bx0, by0, bx0 + fill_w, by1), radius=8, fill=bar_col)
-        draw.text((cx, cy + 56), f"Pot Limit: {table.pot:,} / {table.config.pot_limit:,}", fill="#CBD5E1", font=get_font(15, bold=True), anchor="mm")
+        draw.text((cx, cy + 56), f"Limit: {table.pot:,} / {table.config.pot_limit:,}", fill="#CBD5E1", font=get_font(15, bold=True), anchor="mm")
     else:
         draw.text((cx, cy + 40), f"Mode: {table.config.variation.upper()}  •  No Limit", fill="#CBD5E1", font=get_font(17, bold=True), anchor="mm")
 
@@ -638,7 +637,7 @@ def render_table_state(
                 canvas.alpha_composite(felt_chip, (fx - 14, fy - 14))
 
         # Balanced, mobile-readable seat card box
-        box_w, box_h = 304, 138
+        box_w, box_h = 276, 134
         bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
         outline_col = "#38BDF8" if is_turn else ("#64748B" if seat.status == "PACKED" else "#D4AF37")
         outline_w = 5 if is_turn else 3
@@ -711,7 +710,7 @@ def render_showdown_card(
     for idx, seat in enumerate(seats_to_draw):
         sx, sy = positions[idx]
         is_winner = seat.user_id in result.winners
-        box_w, box_h = 304, 158
+        box_w, box_h = 276, 156
         bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
 
         if is_winner:
@@ -749,7 +748,7 @@ def render_showdown_card(
                 if seat.status == "PACKED":
                     sp = sp.copy()
                     sp.putalpha(sp.getchannel("A").point(lambda a: int(a * 0.60)))
-                _paste_card_with_shadow(canvas, sp, (bx0 + 80 + ci * 72, by0 + 116), angle=0, scale=0.38)
+                _paste_card_with_shadow(canvas, sp, (bx0 + 70 + ci * 68, by0 + 115), angle=0, scale=0.36)
 
     # Royal Gold Winner Banner at top
     winner_names = ", ".join(
