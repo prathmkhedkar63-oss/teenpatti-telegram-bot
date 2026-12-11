@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -239,11 +241,9 @@ async def cmd_leaderboard(message: Message, bot: Bot) -> None:
         return
     settings = await db.get_settings()
     quality = int(settings.get("card_render_quality", 88))
-    avatars = {}
-    for r in top[:3]:
-        uid = int(r.get("user_id", 0))
-        if uid > 0:
-            avatars[uid] = await media_service.get_avatar_bytes(bot, uid)
+    top_ids = [int(r.get("user_id", 0)) for r in top[:3] if int(r.get("user_id", 0)) > 0]
+    av_results = await asyncio.gather(*(media_service.get_avatar_bytes(bot, uid) for uid in top_ids), return_exceptions=True)
+    avatars = {uid: (res if isinstance(res, bytes) else None) for uid, res in zip(top_ids, av_results)}
     img_bytes = await render_async(render_leaderboard_card, top, quality, avatars)
     lines = ["🏆 <b>Top Players</b>"]
     for i, r in enumerate(top[:10], start=1):

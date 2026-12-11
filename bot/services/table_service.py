@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import random
 import time
 from typing import Any
@@ -219,7 +220,7 @@ class TableService:
                     if table.phase == "PLAYING" and table.current_seat == cur:
                         await bot.send_message(
                             table.chat_id,
-                            f"⏳ <b>15s left</b> for <b>{cur.display_name}</b>!",
+                            f"⏳ <b>15s left</b> for {self._mention_html(cur)}!",
                             parse_mode="HTML",
                         )
                     await asyncio.sleep(15)
@@ -236,11 +237,22 @@ class TableService:
 
         self._watchdogs[table.table_id] = asyncio.create_task(_watch())
 
+    def _mention_html(self, seat: Seat) -> str:
+        safe_name = html.escape(seat.display_name or "Player")
+        if seat.is_bot or seat.user_id < 0:
+            return f"<b>{safe_name}</b>"
+        return f"<a href='tg://user?id={seat.user_id}'>{safe_name}</a>"
+
     async def _collect_avatars(self, bot: Bot, table: TableState) -> dict[int, bytes | None]:
-        avatars: dict[int, bytes | None] = {}
-        for s in table.seats:
-            avatars[s.user_id] = await media_service.get_avatar_bytes(bot, s.user_id)
-        return avatars
+        seats = table.seats[:8]
+        results = await asyncio.gather(
+            *(media_service.get_avatar_bytes(bot, s.user_id) for s in seats),
+            return_exceptions=True,
+        )
+        return {
+            s.user_id: (res if isinstance(res, bytes) else None)
+            for s, res in zip(seats, results)
+        }
 
     async def begin_round(self, bot: Bot, table: TableState) -> None:
         self._cancel_lobby_timer(table.table_id)
@@ -267,7 +279,11 @@ class TableService:
 
         cur = table.current_seat
         rem_s = max(0, int(table.config.turn_timeout_seconds - (time.monotonic() - table.turn_started_at)))
-        turn_line = f"⏳ Turn: <b>{cur.display_name}</b> ({rem_s}s)" if cur else ""
+        if table.phase == "SIDESHOW" and table.pending_sideshow is not None:
+            tgt = table.get_seat(table.pending_sideshow.target_id)
+            turn_line = f"🤝 {self._mention_html(tgt)} — accept or decline Sideshow ({rem_s}s)!" if tgt else ""
+        else:
+            turn_line = f"⏳ Turn: {self._mention_html(cur)} ({rem_s}s)" if cur else ""
         caption = (
             f"🃏 <b>Teen Patti ({table.config.variation.upper()})</b>  •  Pot: <b>{table.pot:,}</b>\n"
             f"{table.last_action_text}\n{turn_line}"
@@ -327,6 +343,10 @@ class TableService:
         winner_side = "target" if res["loser_id"] == req.user_id else "requester"
         settings = await db.get_settings()
         quality = int(settings.get("card_render_quality", 88))
+        req_av, tgt_av = await asyncio.gather(
+            media_service.get_avatar_bytes(bot, req.user_id),
+            media_service.get_avatar_bytes(bot, tgt.user_id),
+        )
         img_bytes = await render_async(
             render_sideshow_card,
             req.display_name,
@@ -339,6 +359,8 @@ class TableService:
             table.config.variation,
             table.hukam_card,
             quality,
+            req_av,
+            tgt_av,
         )
         caption = f"⚔️ <b>Sideshow Result</b>\n{table.last_action_text}"
         for seat in (req, tgt):
