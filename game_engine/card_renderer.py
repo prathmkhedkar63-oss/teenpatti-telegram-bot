@@ -418,14 +418,14 @@ def _make_circular_avatar(avatar_bytes: bytes | None, initials: str, size: int =
 
 
 _SEAT_POSITIONS_8 = [
-    (540, 755),  # 0: Bottom center
-    (172, 735),  # 1: Bottom left
-    (172, 550),  # 2: Mid left
-    (172, 365),  # 3: Upper left
-    (908, 365),  # 4: Upper right
-    (908, 550),  # 5: Mid right
-    (908, 735),  # 6: Bottom right
-    (172, 175),  # 7: Top-left (8th player)
+    (540, 705),  # 0: Bottom center
+    (175, 685),  # 1: Bottom left
+    (172, 510),  # 2: Mid left
+    (180, 335),  # 3: Upper left
+    (900, 335),  # 4: Upper right
+    (908, 510),  # 5: Mid right
+    (905, 685),  # 6: Bottom right
+    (180, 165),  # 7: Top-left (8th player)
 ]
 
 
@@ -445,8 +445,8 @@ def _get_table_bg() -> Image.Image | None:
     if _TABLE_BG_PATH.exists():
         try:
             bg = Image.open(_TABLE_BG_PATH).convert("RGBA")
-            if bg.size != (1080, 860):
-                bg = bg.resize((1080, 860), Image.Resampling.LANCZOS)
+            if bg.size != (1080, 810):
+                bg = bg.resize((1080, 810), Image.Resampling.LANCZOS)
             _TABLE_BG_CACHE = bg
             return bg.copy()
         except Exception:
@@ -455,7 +455,7 @@ def _get_table_bg() -> Image.Image | None:
 
 
 def _draw_table_base(table: TableState) -> Image.Image:
-    w, h = 1080, 860
+    w, h = 1080, 810
     canvas = _get_table_bg()
     if canvas is None:
         canvas = _radial_bg(w, h, (15, 23, 42), (5, 9, 18))
@@ -467,12 +467,12 @@ def _draw_table_base(table: TableState) -> Image.Image:
         draw = ImageDraw.Draw(canvas)
 
     # Center Table HUD positioned cleanly on the emerald felt below the dealer
-    cx, cy = w // 2, 570
-    draw.rounded_rectangle((cx - 190, cy - 84, cx + 190, cy + 84), radius=24, fill=(6, 30, 22, 230), outline="#D4AF37", width=3)
-    _draw_chip_cluster(draw, cx - 132, cy - 36)
-    draw.text((cx + 18, cy - 42), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(38, bold=True), anchor="mm")
+    cx, cy = w // 2, 525
+    draw.rounded_rectangle((cx - 190, cy - 82, cx + 190, cy + 82), radius=24, fill=(6, 30, 22, 230), outline="#D4AF37", width=3)
+    _draw_chip_cluster(draw, cx - 132, cy - 34)
+    draw.text((cx + 18, cy - 40), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(38, bold=True), anchor="mm")
     draw.text(
-        (cx, cy - 2),
+        (cx, cy),
         f"Boot: {table.config.boot_amount:,}  •  Chaal: {table.current_stake * 2:,}  •  Rd #{table.round_number}",
         fill="#E2E8F0",
         font=get_font(17, bold=True),
@@ -494,14 +494,14 @@ def _draw_table_base(table: TableState) -> Image.Image:
     # Hukam Wild Card on the felt in front of the dealer's hands
     if table.hukam_card is not None:
         sprite = get_card_sprite(table.hukam_card, wild=True)
-        _paste_card_with_shadow(canvas, sprite, (cx, 425), angle=0, scale=0.44)
-        draw.text((cx, 480), "HUKAM", fill="#FDE68A", font=get_font(14, bold=True), anchor="mm")
+        _paste_card_with_shadow(canvas, sprite, (cx, 395), angle=0, scale=0.40)
+        draw.text((cx, 446), "HUKAM", fill="#FDE68A", font=get_font(13, bold=True), anchor="mm")
 
     # Bottom status ticker (strip non-BMP emojis that render as tofu in TTF fonts)
     clean_status = "".join(ch for ch in table.last_action_text if ord(ch) < 0x2600).strip()
     if clean_status:
-        draw.rounded_rectangle((cx - 260, h - 38, cx + 260, h - 8), radius=10, fill=(5, 9, 18, 215))
-        draw.text((cx, h - 23), clean_status[:90], fill="#F8FAFC", font=get_font(17, bold=True), anchor="mm")
+        draw.rounded_rectangle((cx - 260, h - 30, cx + 260, h - 4), radius=10, fill=(5, 9, 18, 215))
+        draw.text((cx, h - 17), clean_status[:90], fill="#F8FAFC", font=get_font(16, bold=True), anchor="mm")
     return canvas
 
 
