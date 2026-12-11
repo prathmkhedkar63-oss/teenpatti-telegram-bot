@@ -32,6 +32,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allow_custom_boot": True,
     "allow_seed_pot": True,
     "auto_delete_old_tables": True,
+    "christmas_theme": True,
     # Table Rules
     "default_boot": 100,
     "min_boot": 10,
@@ -51,7 +52,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "flood_count": 6,
     # Media & RAM
     "media_images_enabled": True,
-    "card_render_quality": 88,
+    "card_render_quality": 92,
     "ram_soft_watermark_mb": int(os.getenv("RAM_SOFT_WATERMARK_MB", "210")),
     "max_backup_copies": 5,
     "backup_interval_minutes": 60,

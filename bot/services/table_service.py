@@ -273,9 +273,10 @@ class TableService:
 
     async def publish_table_state(self, bot: Bot, table: TableState) -> None:
         settings = await db.get_settings()
-        quality = int(settings.get("card_render_quality", 88))
+        quality = int(settings.get("card_render_quality", 92))
+        xmas = bool(settings.get("christmas_theme", True))
         avatars = await self._collect_avatars(bot, table)
-        img_bytes = await render_async(render_table_state, table, avatars, quality)
+        img_bytes = await render_async(render_table_state, table, avatars, quality, xmas)
 
         cur = table.current_seat
         rem_s = max(0, int(table.config.turn_timeout_seconds - (time.monotonic() - table.turn_started_at)))
@@ -383,9 +384,10 @@ class TableService:
     async def _finalize_showdown(self, bot: Bot, table: TableState, result: ShowdownResult) -> None:
         self._cancel_watchdog(table.table_id)
         settings = await db.get_settings()
-        quality = int(settings.get("card_render_quality", 88))
+        quality = int(settings.get("card_render_quality", 92))
+        xmas = bool(settings.get("christmas_theme", True))
         avatars = await self._collect_avatars(bot, table)
-        img_bytes = await render_async(render_showdown_card, table, result, avatars, quality)
+        img_bytes = await render_async(render_showdown_card, table, result, avatars, quality, xmas)
 
         # Persist wallet payouts & career stats
         for s in table.seats:

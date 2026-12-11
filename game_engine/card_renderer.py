@@ -30,8 +30,9 @@ _CARD_SPRITE_CACHE: OrderedDict[tuple[str, bool], Image.Image] = OrderedDict()
 _MAX_CARD_CACHE = 54
 
 _FONT_CACHE: dict[tuple[bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
-_TABLE_BG_CACHE: Image.Image | None = None
+_TABLE_BG_CACHE: dict[bool, Image.Image] = {}
 _TABLE_BG_PATH = Path(__file__).resolve().parent.parent / "assets" / "table_bg.jpg"
+_TABLE_BG_XMAS_PATH = Path(__file__).resolve().parent.parent / "assets" / "table_bg_christmas.jpg"
 _ELEMENTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "elements"
 _ELEMENT_CACHE: dict[tuple[str, int], Image.Image] = {}
 _LAST_RENDER_TS = 0.0
@@ -84,14 +85,14 @@ def get_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFon
 
 def clear_idle_render_caches(max_idle_seconds: float = 45.0) -> int:
     """Free font, table background, and card sprite caches if idle longer than max_idle_seconds."""
-    global _LAST_RENDER_TS, _TABLE_BG_CACHE
+    global _LAST_RENDER_TS
     if _LAST_RENDER_TS == 0.0 or (time.monotonic() - _LAST_RENDER_TS) < max_idle_seconds:
         return 0
-    cleared = len(_CARD_SPRITE_CACHE) + len(_FONT_CACHE) + len(_ELEMENT_CACHE) + (1 if _TABLE_BG_CACHE is not None else 0)
+    cleared = len(_CARD_SPRITE_CACHE) + len(_FONT_CACHE) + len(_ELEMENT_CACHE) + len(_TABLE_BG_CACHE)
     _CARD_SPRITE_CACHE.clear()
     _FONT_CACHE.clear()
     _ELEMENT_CACHE.clear()
-    _TABLE_BG_CACHE = None
+    _TABLE_BG_CACHE.clear()
     return cleared
 
 
@@ -497,25 +498,51 @@ def _draw_chip_cluster(draw: ImageDraw.ImageDraw, cx: int, cy: int) -> None:
             draw.ellipse((x - 13, y - 9, x + 13, y + 9), fill=fill, outline=rim, width=2)
 
 
-def _get_table_bg() -> Image.Image | None:
-    global _TABLE_BG_CACHE
-    if _TABLE_BG_CACHE is not None:
-        return _TABLE_BG_CACHE.copy()
-    if _TABLE_BG_PATH.exists():
+def _get_table_bg(christmas_theme: bool = True) -> Image.Image | None:
+    if christmas_theme in _TABLE_BG_CACHE:
+        return _TABLE_BG_CACHE[christmas_theme].copy()
+    path = _TABLE_BG_XMAS_PATH if (christmas_theme and _TABLE_BG_XMAS_PATH.exists()) else _TABLE_BG_PATH
+    if path.exists():
         try:
-            bg = Image.open(_TABLE_BG_PATH).convert("RGBA")
+            bg = Image.open(path).convert("RGBA")
             if bg.size != (900, 1200):
                 bg = bg.resize((900, 1200), Image.Resampling.LANCZOS)
-            _TABLE_BG_CACHE = bg
+            _TABLE_BG_CACHE[christmas_theme] = bg
             return bg.copy()
         except Exception:
             return None
     return None
 
 
-def _draw_table_base(table: TableState, show_ticker: bool = True) -> Image.Image:
+def _draw_shadow_text(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    fill: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    anchor: str = "mm",
+) -> None:
+    draw.text((xy[0] + 2, xy[1] + 2), text, fill="#000000", font=font, anchor=anchor)
+    draw.text(xy, text, fill=fill, font=font, anchor=anchor)
+
+
+def _draw_winter_snow(canvas: Image.Image) -> None:
+    """Subtle festive snow bokeh dots in the upper room backdrop."""
+    snow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    sd = ImageDraw.Draw(snow)
+    flakes = (
+        (65, 95, 3), (140, 210, 2), (215, 130, 4), (310, 75, 2),
+        (590, 90, 3), (685, 175, 4), (760, 110, 2), (835, 230, 3),
+        (105, 310, 3), (260, 280, 2), (645, 290, 3), (805, 330, 2),
+    )
+    for fx, fy, fr in flakes:
+        sd.ellipse((fx - fr, fy - fr, fx + fr, fy + fr), fill=(255, 255, 255, 150))
+    canvas.alpha_composite(snow.filter(ImageFilter.GaussianBlur(radius=1)))
+
+
+def _draw_table_base(table: TableState, show_ticker: bool = True, christmas_theme: bool = True) -> Image.Image:
     w, h = 900, 1200
-    canvas = _get_table_bg()
+    canvas = _get_table_bg(christmas_theme=christmas_theme)
     if canvas is None:
         canvas = _radial_bg(w, h, (15, 23, 42), (5, 9, 18))
         draw = ImageDraw.Draw(canvas)
@@ -523,6 +550,8 @@ def _draw_table_base(table: TableState, show_ticker: bool = True) -> Image.Image
         draw.ellipse((98, 408, w - 98, h - 88), fill="#0B4F3A", outline="#92400E", width=4)
         draw.ellipse((128, 438, w - 128, h - 118), fill="#094532", outline="#115E46", width=2)
     else:
+        if christmas_theme:
+            _draw_winter_snow(canvas)
         draw = ImageDraw.Draw(canvas)
 
     # Top-left Mode & Boot ribbon (shown during active play, omitted on Showdown)
@@ -531,60 +560,44 @@ def _draw_table_base(table: TableState, show_ticker: bool = True) -> Image.Image
         draw.rounded_rectangle((20, 18, 290, 56), radius=14, fill=(15, 23, 42, 225), outline="#D4AF37", width=2)
         draw.text((155, 37), mode_lbl, fill="#FDE68A", font=get_font(16, bold=True), anchor="mm")
 
-    # 3D Center Pot Plaque on the emerald felt
+    # Floating 3D Pot (NO box background, NO overlay — floats cleanly over the felt)
     cx, cy = w // 2, 785
-    is_high_pot = table.pot >= table.config.boot_amount * 10
-
-    shadow_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shadow_layer)
-    if is_high_pot:
-        sd.rounded_rectangle((cx - 166, cy - 92, cx + 166, cy + 92), radius=30, fill=(245, 158, 11, 70))
-    sd.rounded_rectangle((cx - 150, cy - 74, cx + 156, cy + 92), radius=26, fill=(0, 0, 0, 150))
-    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=9))
-    canvas.alpha_composite(shadow_layer)
-    draw = ImageDraw.Draw(canvas)
-
-    # 3D Bevelled metallic gold rim + deep emerald glass face
-    draw.rounded_rectangle((cx - 156, cy - 82, cx + 156, cy + 84), radius=26, fill="#78350F", outline="#FDE68A", width=2)
-    draw.rounded_rectangle(
-        (cx - 152, cy - 82, cx + 152, cy + 78),
-        radius=24,
-        fill=(6, 32, 24, 240),
-        outline="#FDE68A" if is_high_pot else "#D4AF37",
-        width=3,
-    )
-
-    red_stack = _get_element_sprite("chip_red", 48)
-    blue_stack = _get_element_sprite("chip_blue", 44)
-    vip_stack = _get_element_sprite("chip_vip", 30)
+    red_stack = _get_element_sprite("chip_red", 56)
+    blue_stack = _get_element_sprite("chip_blue", 50)
+    vip_stack = _get_element_sprite("chip_vip", 34)
     if red_stack and blue_stack:
-        canvas.alpha_composite(blue_stack, (cx - 140, cy - 56))
-        canvas.alpha_composite(red_stack, (cx - 118, cy - 52))
+        chip_sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        ImageDraw.Draw(chip_sh).ellipse((cx - 165, cy - 16, cx - 80, cy + 8), fill=(0, 0, 0, 130))
+        canvas.alpha_composite(chip_sh.filter(ImageFilter.GaussianBlur(radius=6)))
+        draw = ImageDraw.Draw(canvas)
+        canvas.alpha_composite(blue_stack, (cx - 162, cy - 60))
+        canvas.alpha_composite(red_stack, (cx - 138, cy - 54))
         if vip_stack:
-            canvas.alpha_composite(vip_stack, (cx - 100, cy - 32))
+            canvas.alpha_composite(vip_stack, (cx - 118, cy - 32))
     else:
-        _draw_chip_cluster(draw, cx - 108, cy - 34)
+        _draw_chip_cluster(draw, cx - 120, cy - 34)
 
-    draw.text((cx + 26, cy - 38), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(33, bold=True), anchor="mm")
-    draw.text(
-        (cx, cy + 2),
-        f"Boot: {table.config.boot_amount:,} • Chaal: {table.current_stake * 2:,} • Rd #{table.round_number}",
-        fill="#E2E8F0",
-        font=get_font(15, bold=True),
+    _draw_shadow_text(draw, (cx + 24, cy - 34), f"POT: {table.pot:,}", "#FDE68A", get_font(40, bold=True), anchor="mm")
+    _draw_shadow_text(
+        draw,
+        (cx, cy + 8),
+        f"Boot: {table.config.boot_amount:,}  •  Chaal: {table.current_stake * 2:,}  •  Rd #{table.round_number}",
+        "#FFFFFF",
+        get_font(17, bold=True),
         anchor="mm",
     )
 
-    # Pot Limit progress bar
+    # Floating Pot Limit bar
     if table.config.pot_limit > 0:
         ratio = min(1.0, table.pot / max(1, table.config.pot_limit))
-        bx0, by0, bx1, by1 = cx - 124, cy + 22, cx + 124, cy + 36
-        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=8, fill="#1E293B")
+        bx0, by0, bx1, by1 = cx - 130, cy + 28, cx + 130, cy + 40
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=6, fill=(10, 20, 18, 210), outline="#334155", width=1)
         fill_w = max(10, int((bx1 - bx0) * ratio))
         bar_col = "#EF4444" if ratio >= 0.85 else "#10B981"
-        draw.rounded_rectangle((bx0, by0, bx0 + fill_w, by1), radius=8, fill=bar_col)
-        draw.text((cx, cy + 56), f"Limit: {table.pot:,} / {table.config.pot_limit:,}", fill="#CBD5E1", font=get_font(15, bold=True), anchor="mm")
+        draw.rounded_rectangle((bx0, by0, bx0 + fill_w, by1), radius=6, fill=bar_col)
+        _draw_shadow_text(draw, (cx, cy + 58), f"Limit: {table.pot:,} / {table.config.pot_limit:,}", "#E2E8F0", get_font(15, bold=True), anchor="mm")
     else:
-        draw.text((cx, cy + 40), f"Mode: {table.config.variation.upper()}  •  No Limit", fill="#CBD5E1", font=get_font(17, bold=True), anchor="mm")
+        _draw_shadow_text(draw, (cx, cy + 42), f"Mode: {table.config.variation.upper()}  •  No Limit", "#E2E8F0", get_font(17, bold=True), anchor="mm")
 
     # Hukam Wild Card on the upper felt in front of dealer's hands
     if table.hukam_card is not None:
@@ -593,22 +606,44 @@ def _draw_table_base(table: TableState, show_ticker: bool = True) -> Image.Image
         draw.rounded_rectangle((cx - 40, 634, cx + 40, 656), radius=8, fill=(15, 23, 42, 220), outline="#F59E0B", width=1)
         draw.text((cx, 645), "HUKAM", fill="#FDE68A", font=get_font(13, bold=True), anchor="mm")
 
-    # Dealer Action Callout on lower felt above bottom-center seat
+    # Floating Dealer Action Callout on lower felt above bottom-center seat
     if show_ticker:
         clean_status = "".join(ch for ch in table.last_action_text if 32 <= ord(ch) < 0x2600).strip()
         if clean_status:
-            draw.rounded_rectangle((cx - 210, 916, cx + 210, 948), radius=12, fill=(15, 23, 42, 220), outline="#D4AF37", width=1)
-            draw.text((cx, 932), clean_status[:60], fill="#F8FAFC", font=get_font(16, bold=True), anchor="mm")
+            _draw_shadow_text(draw, (cx, 934), clean_status[:60], "#F8FAFC", get_font(17, bold=True), anchor="mm")
     return canvas
+
+
+def _draw_floating_seat_box(
+    canvas: Image.Image,
+    box: tuple[int, int, int, int],
+    radius: int,
+    bg_col: tuple[int, int, int, int],
+    outline_col: str,
+    outline_w: int,
+    glow_col: tuple[int, int, int, int] | None = None,
+) -> ImageDraw.ImageDraw:
+    """Draw a 3D floating seat card with blurred drop shadow beneath it."""
+    bx0, by0, bx1, by1 = box
+    sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sh)
+    if glow_col is not None:
+        sd.rounded_rectangle((bx0 - 14, by0 - 14, bx1 + 14, by1 + 14), radius=radius + 6, fill=glow_col)
+    sd.rounded_rectangle((bx0 + 2, by0 + 12, bx1 + 2, by1 + 14), radius=radius, fill=(0, 0, 0, 145))
+    canvas.alpha_composite(sh.filter(ImageFilter.GaussianBlur(radius=9)))
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle(box, radius=radius, fill=bg_col, outline=outline_col, width=outline_w)
+    return draw
 
 
 def render_table_state(
     table: TableState,
     avatars: dict[int, bytes | None] | None = None,
-    quality: int = 88,
+    quality: int = 92,
+    christmas_theme: bool = True,
 ) -> bytes:
     _touch_render()
-    canvas = _draw_table_base(table, show_ticker=False)
+    canvas = _draw_table_base(table, christmas_theme=christmas_theme)
     draw = ImageDraw.Draw(canvas)
     avatars = avatars or {}
     cur_seat = table.current_seat
@@ -636,33 +671,33 @@ def render_table_state(
             if felt_chip:
                 canvas.alpha_composite(felt_chip, (fx - 14, fy - 14))
 
-        # Balanced, mobile-readable seat card box
-        box_w, box_h = 276, 134
+        # Floating, mobile-readable seat card box
+        box_w, box_h = 282, 134
         bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
         outline_col = "#38BDF8" if is_turn else ("#64748B" if seat.status == "PACKED" else "#D4AF37")
         outline_w = 5 if is_turn else 3
-        bg_col = (15, 23, 42, 242) if seat.status != "PACKED" else (15, 23, 42, 185)
-        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=20, fill=bg_col, outline=outline_col, width=outline_w)
+        bg_col = (15, 23, 42, 245) if seat.status != "PACKED" else (15, 23, 42, 190)
+        glow = (56, 189, 248, 85) if is_turn else None
+        draw = _draw_floating_seat_box(canvas, (bx0, by0, bx1, by1), 20, bg_col, outline_col, outline_w, glow_col=glow)
 
         clean = _clean_name(seat.display_name, seat.username, seat.user_id)
-        av = _make_circular_avatar(avatars.get(seat.user_id), clean, size=82)
-        canvas.alpha_composite(av, (bx0 + 12, by0 + 28))
-        draw.ellipse((bx0 + 12, by0 + 28, bx0 + 94, by0 + 110), outline=outline_col, width=3)
+        av = _make_circular_avatar(avatars.get(seat.user_id), clean, size=80)
+        canvas.alpha_composite(av, (bx0 + 12, by0 + 26))
+        draw.ellipse((bx0 + 12, by0 + 26, bx0 + 92, by0 + 106), outline=outline_col, width=3)
+
+        if seat.is_bot:
+            draw.rounded_rectangle((bx0 + 29, by0 + 96, bx0 + 75, by0 + 116), radius=6, fill="#7C3AED")
+            draw.text((bx0 + 52, by0 + 106), "BOT", fill="#FFFFFF", font=get_font(12, bold=True), anchor="mm")
 
         # Mini fanned face-down cards (drawn on right edge before text so name is never covered)
         back = get_card_sprite(None)
         for ci, ang in enumerate((12, 0, -12)):
-            _paste_card_with_shadow(canvas, back, (bx1 - 40 + ci * 11, by0 + 44), angle=ang, scale=0.25)
+            _paste_card_with_shadow(canvas, back, (bx1 - 36 + ci * 10, by0 + 42), angle=ang, scale=0.23)
 
         name = clean[:13]
-        name_font = _fit_font(draw, name, max_width=136, start_size=23, min_size=15, bold=True)
-        draw.text((bx0 + 104, by0 + 18), name, fill="#FFFFFF" if seat.status != "PACKED" else "#CBD5E1", font=name_font)
-        if seat.is_bot:
-            draw.rounded_rectangle((bx0 + 104, by0 + 46, bx0 + 150, by0 + 66), radius=6, fill="#7C3AED")
-            draw.text((bx0 + 127, by0 + 56), "BOT", fill="#FFFFFF", font=get_font(12, bold=True), anchor="mm")
-            draw.text((bx0 + 158, by0 + 44), f"{seat.chips:,}", fill="#FDE68A", font=get_font(21, bold=True))
-        else:
-            draw.text((bx0 + 104, by0 + 48), f"{seat.chips:,}", fill="#FDE68A", font=get_font(22, bold=True))
+        name_font = _fit_font(draw, name, max_width=126, start_size=22, min_size=15, bold=True)
+        draw.text((bx0 + 102, by0 + 18), name, fill="#FFFFFF" if seat.status != "PACKED" else "#CBD5E1", font=name_font)
+        draw.text((bx0 + 102, by0 + 48), f"{seat.chips:,}", fill="#FDE68A", font=get_font(21, bold=True))
 
         pill_bg, pill_fg = status_colors.get(seat.status, ("#334155", "#FFFFFF"))
         pill_txt = (
@@ -670,14 +705,14 @@ def render_table_state(
             if seat.status == "BLIND" and table.config.max_blind_rounds > 0
             else seat.status
         )
-        draw.rounded_rectangle((bx0 + 104, by0 + 90, bx0 + 206, by0 + 122), radius=9, fill=pill_bg)
-        draw.text((bx0 + 155, by0 + 106), pill_txt, fill=pill_fg, font=get_font(15, bold=True), anchor="mm")
+        draw.rounded_rectangle((bx0 + 102, by0 + 88, bx0 + 188, by0 + 118), radius=9, fill=pill_bg)
+        draw.text((bx0 + 145, by0 + 103), pill_txt, fill=pill_fg, font=get_font(13, bold=True), anchor="mm")
 
         if seat.current_round_bet > 0:
-            vip_chip = _get_element_sprite("chip_vip", 22)
+            vip_chip = _get_element_sprite("chip_vip", 20)
             if vip_chip:
-                canvas.alpha_composite(vip_chip, (bx1 - 102, by0 + 95))
-            draw.text((bx1 - 10, by0 + 106), f"+{seat.current_round_bet:,}", fill="#6EE7B7", font=get_font(18, bold=True), anchor="rm")
+                canvas.alpha_composite(vip_chip, (bx1 - 96, by0 + 93))
+            draw.text((bx1 - 10, by0 + 103), f"+{seat.current_round_bet:,}", fill="#6EE7B7", font=get_font(17, bold=True), anchor="rm")
 
         if is_turn:
             total_t = max(1, table.config.turn_timeout_seconds)
@@ -697,10 +732,11 @@ def render_showdown_card(
     table: TableState,
     result: ShowdownResult,
     avatars: dict[int, bytes | None] | None = None,
-    quality: int = 88,
+    quality: int = 92,
+    christmas_theme: bool = True,
 ) -> bytes:
     _touch_render()
-    canvas = _draw_table_base(table, show_ticker=False)
+    canvas = _draw_table_base(table, show_ticker=False, christmas_theme=christmas_theme)
     draw = ImageDraw.Draw(canvas)
     avatars = avatars or {}
     hukam_rank = table.hukam_card.rank if table.hukam_card else None
@@ -710,17 +746,20 @@ def render_showdown_card(
     for idx, seat in enumerate(seats_to_draw):
         sx, sy = positions[idx]
         is_winner = seat.user_id in result.winners
-        box_w, box_h = 276, 156
+        box_w, box_h = 282, 156
         bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
 
-        if is_winner:
-            win_glow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-            ImageDraw.Draw(win_glow).rounded_rectangle((bx0 - 14, by0 - 14, bx1 + 14, by1 + 14), radius=26, fill=(245, 158, 11, 95))
-            canvas.alpha_composite(win_glow.filter(ImageFilter.GaussianBlur(radius=12)))
-            draw = ImageDraw.Draw(canvas)
-
+        glow = (245, 158, 11, 95) if is_winner else None
         outline_col = "#F59E0B" if is_winner else "#64748B"
-        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=20, fill=(15, 23, 42, 242), outline=outline_col, width=5 if is_winner else 2)
+        draw = _draw_floating_seat_box(
+            canvas,
+            (bx0, by0, bx1, by1),
+            20,
+            (15, 23, 42, 245),
+            outline_col,
+            5 if is_winner else 2,
+            glow_col=glow,
+        )
 
         clean_sd = _clean_name(seat.display_name, seat.username, seat.user_id)[:14]
         av = _make_circular_avatar(avatars.get(seat.user_id), clean_sd, size=58)
