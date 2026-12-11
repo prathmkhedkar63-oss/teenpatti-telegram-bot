@@ -44,7 +44,7 @@ def test_color_pair_high_card_tiebreakers():
 
     hc_a92 = hand("AS", "9H", "2D")
     hc_a8k = hand("AC", "8D", "KS")
-    assert compare_hands(hc_a92, hc_a8k) == 1
+    assert compare_hands(hc_a8k, hc_a92) == 1
 
 
 def test_muflis_inversion():

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -209,7 +212,8 @@ async def cb_config(call: CallbackQuery, bot: Bot) -> None:
 
     if action == "open":
         table_service.pending_configs.pop(key, None)
-        await call.message.delete()
+        with contextlib.suppress(TelegramBadRequest):
+            await call.message.delete()
         await _open_lobby_message(
             bot,
             call.message.chat.id,
@@ -247,7 +251,7 @@ async def cb_config(call: CallbackQuery, bot: Bot) -> None:
     await call.answer()
 
 
-@router.message(lambda m: m.from_user is not None and (m.chat.id, m.from_user.id) in _CUSTOM_INPUT_WAIT and bool(m.text and m.text.strip().isdigit()))
+@router.message(lambda m: m.from_user is not None and (m.chat.id, m.from_user.id) in _CUSTOM_INPUT_WAIT and bool(m.text and not m.text.startswith("/") and m.text.strip().isdigit()))
 async def handle_custom_cfg_input(message: Message) -> None:
     if not message.from_user or not message.text:
         return
@@ -408,11 +412,12 @@ async def cb_gameplay(call: CallbackQuery, bot: Bot, is_admin: bool = False) -> 
             await call.answer(str(e), show_alert=True)
             return
         await table_service.sync_active_db(table)
-        await call.message.edit_text(
-            table_service.lobby_text(table),
-            parse_mode="HTML",
-            reply_markup=table_service.lobby_keyboard(table),
-        )
+        with contextlib.suppress(TelegramBadRequest):
+            await call.message.edit_text(
+                table_service.lobby_text(table),
+                parse_mode="HTML",
+                reply_markup=table_service.lobby_keyboard(table),
+            )
         await call.answer("Joined table!")
         return
 
@@ -464,6 +469,8 @@ async def cb_gameplay(call: CallbackQuery, bot: Bot, is_admin: bool = False) -> 
             table.see_cards(uid)
             ok_dm = await table_service.send_dm_hand(bot, table, seat)
             if not ok_dm:
+                if was_blind:
+                    seat.status = "BLIND"
                 await call.answer("Could not DM you! Open Bot DM and press /start.", show_alert=True)
                 return
             await call.answer("📩 Secret cards sent to your DM!", show_alert=False)

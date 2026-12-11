@@ -21,7 +21,7 @@ from game_engine.card_renderer import (
     render_sideshow_card,
     render_table_state,
 )
-from game_engine.hand_evaluator import HandCategory
+from game_engine.hand_evaluator import HandCategory, evaluate_hand
 from game_engine.table_engine import Seat, ShowdownResult, TableConfig, TableState
 
 
@@ -332,9 +332,20 @@ class TableService:
             )
 
         winners_str = ", ".join(s.display_name for s in table.seats if s.user_id in result.winners)
+        hukam_rank = table.hukam_card.rank if table.hukam_card else None
+        hand_lines: list[str] = []
+        for s in table.seats:
+            if len(s.cards) != 3:
+                continue
+            cards_str = " ".join(c.display for c in s.cards)
+            ev = result.hand_evals.get(s.user_id) or evaluate_hand(s.cards, table.config.variation, hukam_rank)
+            tag = "🏆" if s.user_id in result.winners else ("🏳️" if s.status == "PACKED" else "•")
+            hand_lines.append(f"{tag} <b>{s.display_name}</b>: <code>{cards_str}</code> (<i>{ev.label}</i>)")
+
         caption = (
             f"🏆 <b>SHOWDOWN WINNER: {winners_str}</b>\n"
-            f"💰 Pot Won: <b>{result.total_pot:,} 🪙</b>  •  <i>{result.reason}</i>"
+            f"💰 Pot Won: <b>{result.total_pot:,} 🪙</b>  •  <i>{result.reason}</i>\n\n"
+            + "\n".join(hand_lines)
         )
         await media_service.send_scene(bot, table.chat_id, img_bytes, caption, filename="showdown.jpg")
         await self.cleanup_table(table.table_id)
@@ -346,6 +357,8 @@ class TableService:
                 if target is None or not target.is_bot:
                     return
                 await asyncio.sleep(random.uniform(0.8, 1.4))
+                if table.phase != "SIDESHOW" or table.pending_sideshow is None or table.table_id not in self.tables:
+                    return
                 accept = self._ai.decide_sideshow_response(table, target)
                 res = table.respond_sideshow(target.user_id, accept=accept)
                 await self.send_sideshow_duel_dms(bot, table, res)
@@ -360,6 +373,8 @@ class TableService:
                 return
 
             await asyncio.sleep(random.uniform(0.8, 1.5))
+            if table.phase != "PLAYING" or table.current_seat != cur or table.table_id not in self.tables:
+                return
             action, kwargs = self._ai.decide_action(table, cur)
             if action == "see":
                 table.see_cards(cur.user_id)

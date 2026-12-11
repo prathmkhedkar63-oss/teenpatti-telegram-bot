@@ -564,8 +564,8 @@ def render_showdown_card(
         elif seat.status == "PACKED":
             draw.text((bx0 + 88, by0 + 46), "PACKED", fill="#94A3B8", font=get_font(20, bold=True))
 
-        # Show face-up cards for contenders
-        if seat.status != "PACKED" and len(seat.cards) == 3:
+        # Show face-up cards for ALL seated players (including packed) so everyone sees what they held
+        if len(seat.cards) == 3:
             for ci, c in enumerate(seat.cards):
                 wild = is_wild_card(c, table.config.variation, hukam_rank)
                 sp = get_card_sprite(c, wild=wild)

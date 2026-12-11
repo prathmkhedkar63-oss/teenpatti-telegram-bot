@@ -452,9 +452,15 @@ class TableState:
         if self.config.pot_limit > 0 and self.pot >= self.config.pot_limit:
             return self._resolve_showdown(reason="Pot Limit Reached (Auto-Show)", show_requester_id=None)
 
-        # If no players can act anymore (everyone remaining is ALL_IN)
-        if len(self.active_actors) == 0:
+        # If no players can act, or only 1 player can act and has already covered all All-In bets
+        actors = self.active_actors
+        if len(actors) == 0:
             return self._resolve_showdown(reason="All players All-In", show_requester_id=None)
+        if len(actors) == 1:
+            only_actor = actors[0]
+            max_contender_bet = max(c.total_bet for c in contenders)
+            if only_actor.total_bet >= max_contender_bet:
+                return self._resolve_showdown(reason="All-In Showdown", show_requester_id=None)
 
         self._advance_turn()
         return {"finished": False, "showdown": None}

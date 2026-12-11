@@ -62,7 +62,7 @@ def test_all_scene_renders_produce_valid_jpegs():
     )
     assert _is_jpeg(ss_bytes)
 
-    res = table.pack(2)
+    res = table.pack(1)
     sd_bytes = render_showdown_card(table, res["showdown"])
     assert _is_jpeg(sd_bytes)
 

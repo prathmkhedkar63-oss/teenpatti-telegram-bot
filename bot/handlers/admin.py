@@ -10,6 +10,7 @@ from typing import Any
 
 import psutil
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -206,13 +207,16 @@ async def cmd_health(message: Message, bot: Bot, is_admin: bool = False) -> None
         try:
             for _ in range(40):
                 await asyncio.sleep(0.5)
-                await bot.edit_message_text(
-                    chat_id=sent.chat.id,
-                    message_id=sent.message_id,
-                    text=f"<pre>{_format_health_box()}</pre>",
-                    parse_mode="HTML",
-                    reply_markup=kb,
-                )
+                try:
+                    await bot.edit_message_text(
+                        chat_id=sent.chat.id,
+                        message_id=sent.message_id,
+                        text=f"<pre>{_format_health_box()}</pre>",
+                        parse_mode="HTML",
+                        reply_markup=kb,
+                    )
+                except TelegramRetryAfter as e:
+                    await asyncio.sleep(float(e.retry_after))
         except asyncio.CancelledError:
             pass
         except Exception:
@@ -332,7 +336,7 @@ async def cb_admin(call: CallbackQuery, bot: Bot, is_admin: bool = False, is_own
         rows = [
             [
                 InlineKeyboardButton(
-                    text=f"{users[u].get('display_name', u)[:16]} ({wallets.get(u, 0):,} 🪙)",
+                    text=f"{users[u].get('display_name', u)[:16]} ({int(wallets.get(u, 0) or 0):,} 🪙)",
                     callback_data=f"adm:player:{u}",
                 )
             ]
@@ -549,7 +553,7 @@ async def cb_admin(call: CallbackQuery, bot: Bot, is_admin: bool = False, is_own
         return
 
 
-@router.message(lambda m: m.from_user is not None and m.from_user.id in _ADMIN_INPUT_WAIT and bool(m.text))
+@router.message(lambda m: m.from_user is not None and m.from_user.id in _ADMIN_INPUT_WAIT and bool(m.text and not m.text.startswith("/")))
 async def handle_admin_reply_input(message: Message, bot: Bot) -> None:
     if not message.from_user or not message.text:
         return
