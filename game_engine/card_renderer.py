@@ -391,14 +391,14 @@ def _make_circular_avatar(avatar_bytes: bytes | None, initials: str, size: int =
 
 
 _SEAT_POSITIONS_8 = [
-    (640, 632),   # 0: Bottom center
-    (320, 616),   # 1: Bottom left
-    (155, 470),   # 2: Mid left
-    (235, 315),   # 3: Upper left
-    (1045, 315),  # 4: Upper right
-    (1125, 470),  # 5: Mid right
-    (960, 616),   # 6: Bottom right
-    (415, 190),   # 7: Top-left (8th player)
+    (540, 755),  # 0: Bottom center
+    (172, 735),  # 1: Bottom left
+    (172, 550),  # 2: Mid left
+    (172, 365),  # 3: Upper left
+    (908, 365),  # 4: Upper right
+    (908, 550),  # 5: Mid right
+    (908, 735),  # 6: Bottom right
+    (172, 175),  # 7: Top-left (8th player)
 ]
 
 
@@ -418,8 +418,8 @@ def _get_table_bg() -> Image.Image | None:
     if _TABLE_BG_PATH.exists():
         try:
             bg = Image.open(_TABLE_BG_PATH).convert("RGBA")
-            if bg.size != (1280, 720):
-                bg = bg.resize((1280, 720), Image.Resampling.LANCZOS)
+            if bg.size != (1080, 860):
+                bg = bg.resize((1080, 860), Image.Resampling.LANCZOS)
             _TABLE_BG_CACHE = bg
             return bg.copy()
         except Exception:
@@ -428,22 +428,22 @@ def _get_table_bg() -> Image.Image | None:
 
 
 def _draw_table_base(table: TableState) -> Image.Image:
-    w, h = 1280, 720
+    w, h = 1080, 860
     canvas = _get_table_bg()
     if canvas is None:
         canvas = _radial_bg(w, h, (15, 23, 42), (5, 9, 18))
         draw = ImageDraw.Draw(canvas)
-        draw.ellipse((110, 80, w - 110, h - 80), fill="#5C2810", outline="#D4AF37", width=6)
-        draw.ellipse((136, 106, w - 136, h - 106), fill="#0B4F3A", outline="#92400E", width=4)
-        draw.ellipse((165, 135, w - 165, h - 135), fill="#094532", outline="#115E46", width=2)
+        draw.ellipse((80, 100, w - 80, h - 100), fill="#5C2810", outline="#D4AF37", width=6)
+        draw.ellipse((106, 126, w - 106, h - 126), fill="#0B4F3A", outline="#92400E", width=4)
+        draw.ellipse((135, 155, w - 135, h - 155), fill="#094532", outline="#115E46", width=2)
     else:
         draw = ImageDraw.Draw(canvas)
 
     # Center Table HUD positioned cleanly on the emerald felt below the dealer
-    cx, cy = w // 2, 445
-    draw.rounded_rectangle((cx - 195, cy - 78, cx + 195, cy + 78), radius=22, fill=(6, 30, 22, 225), outline="#D4AF37", width=3)
-    _draw_chip_cluster(draw, cx - 135, cy - 34)
-    draw.text((cx + 16, cy - 40), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(34, bold=True), anchor="mm")
+    cx, cy = w // 2, 570
+    draw.rounded_rectangle((cx - 190, cy - 84, cx + 190, cy + 84), radius=24, fill=(6, 30, 22, 230), outline="#D4AF37", width=3)
+    _draw_chip_cluster(draw, cx - 132, cy - 36)
+    draw.text((cx + 18, cy - 42), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(38, bold=True), anchor="mm")
     draw.text(
         (cx, cy - 2),
         f"Boot: {table.config.boot_amount:,}  •  Chaal: {table.current_stake * 2:,}  •  Rd #{table.round_number}",
@@ -455,26 +455,26 @@ def _draw_table_base(table: TableState) -> Image.Image:
     # Pot Limit progress bar
     if table.config.pot_limit > 0:
         ratio = min(1.0, table.pot / max(1, table.config.pot_limit))
-        bx0, by0, bx1, by1 = cx - 150, cy + 18, cx + 150, cy + 34
-        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=7, fill="#1E293B")
+        bx0, by0, bx1, by1 = cx - 150, cy + 20, cx + 150, cy + 36
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=8, fill="#1E293B")
         fill_w = max(10, int((bx1 - bx0) * ratio))
         bar_col = "#EF4444" if ratio >= 0.85 else "#10B981"
-        draw.rounded_rectangle((bx0, by0, bx0 + fill_w, by1), radius=7, fill=bar_col)
-        draw.text((cx, cy + 52), f"Pot Limit: {table.pot:,} / {table.config.pot_limit:,}", fill="#CBD5E1", font=get_font(15, bold=True), anchor="mm")
+        draw.rounded_rectangle((bx0, by0, bx0 + fill_w, by1), radius=8, fill=bar_col)
+        draw.text((cx, cy + 56), f"Pot Limit: {table.pot:,} / {table.config.pot_limit:,}", fill="#CBD5E1", font=get_font(16, bold=True), anchor="mm")
     else:
-        draw.text((cx, cy + 36), f"Mode: {table.config.variation.upper()}  •  No Limit", fill="#CBD5E1", font=get_font(17, bold=True), anchor="mm")
+        draw.text((cx, cy + 38), f"Mode: {table.config.variation.upper()}  •  No Limit", fill="#CBD5E1", font=get_font(18, bold=True), anchor="mm")
 
-    # Hukam Wild Card next to pot
+    # Hukam Wild Card on the felt in front of the dealer's hands
     if table.hukam_card is not None:
         sprite = get_card_sprite(table.hukam_card, wild=True)
-        _paste_card_with_shadow(canvas, sprite, (cx + 260, cy), angle=6, scale=0.58)
-        draw.text((cx + 260, cy + 78), "HUKAM", fill="#FDE68A", font=get_font(16, bold=True), anchor="mm")
+        _paste_card_with_shadow(canvas, sprite, (cx, 425), angle=0, scale=0.44)
+        draw.text((cx, 480), "HUKAM", fill="#FDE68A", font=get_font(14, bold=True), anchor="mm")
 
     # Bottom status ticker (strip non-BMP emojis that render as tofu in TTF fonts)
     clean_status = "".join(ch for ch in table.last_action_text if ord(ch) < 0x2600).strip()
     if clean_status:
-        draw.rounded_rectangle((cx - 260, h - 34, cx + 260, h - 6), radius=10, fill=(5, 9, 18, 210))
-        draw.text((cx, h - 20), clean_status[:90], fill="#F8FAFC", font=get_font(16, bold=True), anchor="mm")
+        draw.rounded_rectangle((cx - 260, h - 38, cx + 260, h - 8), radius=10, fill=(5, 9, 18, 215))
+        draw.text((cx, h - 23), clean_status[:90], fill="#F8FAFC", font=get_font(17, bold=True), anchor="mm")
     return canvas
 
 
@@ -500,37 +500,37 @@ def render_table_state(
         sx, sy = _SEAT_POSITIONS_8[idx]
         is_turn = cur_seat is not None and cur_seat.user_id == seat.user_id
 
-        # Large, mobile-readable seat card box
-        box_w, box_h = 286, 126
+        # Extra-large, mobile-readable seat card box
+        box_w, box_h = 336, 148
         bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
         outline_col = "#38BDF8" if is_turn else ("#64748B" if seat.status == "PACKED" else "#D4AF37")
         outline_w = 5 if is_turn else 3
-        bg_col = (15, 23, 42, 240) if seat.status != "PACKED" else (15, 23, 42, 180)
-        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=18, fill=bg_col, outline=outline_col, width=outline_w)
+        bg_col = (15, 23, 42, 242) if seat.status != "PACKED" else (15, 23, 42, 185)
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=20, fill=bg_col, outline=outline_col, width=outline_w)
 
-        av = _make_circular_avatar(avatars.get(seat.user_id), seat.display_name, size=76)
-        canvas.alpha_composite(av, (bx0 + 12, by0 + 25))
-        draw.ellipse((bx0 + 12, by0 + 25, bx0 + 88, by0 + 101), outline=outline_col, width=3)
+        av = _make_circular_avatar(avatars.get(seat.user_id), seat.display_name, size=90)
+        canvas.alpha_composite(av, (bx0 + 14, by0 + 29))
+        draw.ellipse((bx0 + 14, by0 + 29, bx0 + 104, by0 + 119), outline=outline_col, width=3)
 
-        name = seat.display_name[:11] + (" [BOT]" if seat.is_bot else "")
-        draw.text((bx0 + 98, by0 + 18), name, fill="#F8FAFC" if seat.status != "PACKED" else "#94A3B8", font=get_font(22, bold=True))
-        draw.text((bx0 + 98, by0 + 48), f"{seat.chips:,}", fill="#FDE68A", font=get_font(20, bold=True))
+        name = seat.display_name[:10] + (" [BOT]" if seat.is_bot else "")
+        draw.text((bx0 + 116, by0 + 20), name, fill="#F8FAFC" if seat.status != "PACKED" else "#94A3B8", font=get_font(26, bold=True))
+        draw.text((bx0 + 116, by0 + 54), f"{seat.chips:,}", fill="#FDE68A", font=get_font(24, bold=True))
 
         pill_bg, pill_fg = status_colors.get(seat.status, ("#334155", "#FFFFFF"))
-        draw.rounded_rectangle((bx0 + 98, by0 + 82, bx0 + 196, by0 + 112), radius=9, fill=pill_bg)
-        draw.text((bx0 + 147, by0 + 97), seat.status, fill=pill_fg, font=get_font(15, bold=True), anchor="mm")
+        draw.rounded_rectangle((bx0 + 116, by0 + 96, bx0 + 230, by0 + 130), radius=10, fill=pill_bg)
+        draw.text((bx0 + 173, by0 + 113), seat.status, fill=pill_fg, font=get_font(18, bold=True), anchor="mm")
 
         if seat.current_round_bet > 0:
-            draw.text((bx1 - 12, by0 + 97), f"+{seat.current_round_bet:,}", fill="#6EE7B7", font=get_font(17, bold=True), anchor="rm")
+            draw.text((bx1 - 14, by0 + 113), f"+{seat.current_round_bet:,}", fill="#6EE7B7", font=get_font(20, bold=True), anchor="rm")
 
         if is_turn:
-            draw.rounded_rectangle((sx - 56, by0 - 16, sx + 56, by0 + 10), radius=10, fill="#38BDF8")
-            draw.text((sx, by0 - 3), "TURN", fill="#0F172A", font=get_font(15, bold=True), anchor="mm")
+            draw.rounded_rectangle((sx - 66, by0 - 18, sx + 66, by0 + 12), radius=11, fill="#38BDF8")
+            draw.text((sx, by0 - 3), "TURN", fill="#0F172A", font=get_font(18, bold=True), anchor="mm")
 
         # Mini fanned face-down cards
         back = get_card_sprite(None)
         for ci, ang in enumerate((12, 0, -12)):
-            _paste_card_with_shadow(canvas, back, (bx1 - 44 + ci * 13, by0 + 42), angle=ang, scale=0.28)
+            _paste_card_with_shadow(canvas, back, (bx1 - 50 + ci * 14, by0 + 48), angle=ang, scale=0.33)
 
     return _encode_jpeg(canvas, quality=quality)
 
@@ -550,41 +550,41 @@ def render_showdown_card(
     for idx, seat in enumerate(table.seats[:8]):
         sx, sy = _SEAT_POSITIONS_8[idx]
         is_winner = seat.user_id in result.winners
-        box_w, box_h = 296, 148
+        box_w, box_h = 336, 170
         bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
         outline_col = "#F59E0B" if is_winner else "#64748B"
-        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=18, fill=(15, 23, 42, 240), outline=outline_col, width=5 if is_winner else 2)
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=20, fill=(15, 23, 42, 242), outline=outline_col, width=5 if is_winner else 2)
 
-        av = _make_circular_avatar(avatars.get(seat.user_id), seat.display_name, size=56)
-        canvas.alpha_composite(av, (bx0 + 12, by0 + 12))
-        draw.text((bx0 + 78, by0 + 14), seat.display_name[:12], fill="#F8FAFC", font=get_font(21, bold=True))
+        av = _make_circular_avatar(avatars.get(seat.user_id), seat.display_name, size=62)
+        canvas.alpha_composite(av, (bx0 + 14, by0 + 12))
+        draw.text((bx0 + 88, by0 + 14), seat.display_name[:12], fill="#F8FAFC", font=get_font(24, bold=True))
 
         if seat.user_id in result.payouts:
-            draw.text((bx0 + 78, by0 + 40), f"+{result.payouts[seat.user_id]:,} chips", fill="#FDE68A", font=get_font(18, bold=True))
+            draw.text((bx0 + 88, by0 + 44), f"+{result.payouts[seat.user_id]:,} chips", fill="#FDE68A", font=get_font(20, bold=True))
         elif seat.status == "PACKED":
-            draw.text((bx0 + 78, by0 + 42), "PACKED", fill="#94A3B8", font=get_font(17, bold=True))
+            draw.text((bx0 + 88, by0 + 46), "PACKED", fill="#94A3B8", font=get_font(20, bold=True))
 
         # Show face-up cards for contenders
         if seat.status != "PACKED" and len(seat.cards) == 3:
             for ci, c in enumerate(seat.cards):
                 wild = is_wild_card(c, table.config.variation, hukam_rank)
                 sp = get_card_sprite(c, wild=wild)
-                _paste_card_with_shadow(canvas, sp, (bx0 + 78 + ci * 68, by0 + 112), angle=0, scale=0.37)
+                _paste_card_with_shadow(canvas, sp, (bx0 + 90 + ci * 78, by0 + 128), angle=0, scale=0.42)
 
     # Royal Gold Winner Banner at top
     winner_names = ", ".join(
         s.display_name for s in table.seats if s.user_id in result.winners
     )
     top_ev = next((result.hand_evals[uid].label for uid in result.winners if uid in result.hand_evals), "")
-    draw.rounded_rectangle((240, 10, 1040, 74), radius=18, fill="#78350F", outline="#FDE68A", width=3)
+    draw.rounded_rectangle((140, 12, 940, 82), radius=18, fill="#78350F", outline="#FDE68A", width=3)
     draw.text(
-        (640, 30),
+        (540, 34),
         f"WINNER: {winner_names} (+{result.total_pot:,} chips)",
         fill="#FEF3C7",
-        font=get_font(24, bold=True),
+        font=get_font(26, bold=True),
         anchor="mm",
     )
-    draw.text((640, 56), f"{top_ev}  •  {result.reason}", fill="#FDE68A", font=get_font(17, bold=True), anchor="mm")
+    draw.text((540, 62), f"{top_ev}  •  {result.reason}", fill="#FDE68A", font=get_font(18, bold=True), anchor="mm")
 
     return _encode_jpeg(canvas, quality=quality)
 
