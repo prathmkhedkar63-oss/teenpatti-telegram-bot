@@ -430,11 +430,18 @@ async def cb_gameplay(call: CallbackQuery, bot: Bot, is_admin: bool = False) -> 
         if removed is None:
             await call.answer("You are not seated.", show_alert=True)
             return
-        await call.message.edit_text(
-            table_service.lobby_text(table),
-            parse_mode="HTML",
-            reply_markup=table_service.lobby_keyboard(table),
-        )
+        if len(table.seats) == 0:
+            await table_service.cleanup_table(table.table_id)
+            with contextlib.suppress(TelegramBadRequest):
+                await call.message.edit_text("🛑 Lobby closed (all players left).")
+            await call.answer("Left & closed empty lobby.")
+            return
+        with contextlib.suppress(TelegramBadRequest):
+            await call.message.edit_text(
+                table_service.lobby_text(table),
+                parse_mode="HTML",
+                reply_markup=table_service.lobby_keyboard(table),
+            )
         await call.answer("Left table.")
         return
 

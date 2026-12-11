@@ -45,7 +45,8 @@ class EconomyService:
             user["display_name"] = display_name
         if dm_opened is not None:
             user["dm_opened"] = dm_opened
-        user["last_seen"] = now
+        if now - int(user.get("last_seen", 0)) >= 60:
+            user["last_seen"] = now
 
         if uid not in wallets:
             wallets[uid] = int(settings.get("starter_chips", 10000))

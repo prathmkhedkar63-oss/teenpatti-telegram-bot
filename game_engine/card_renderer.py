@@ -420,13 +420,13 @@ def _make_circular_avatar(avatar_bytes: bytes | None, initials: str, size: int =
 
 _SEAT_POSITIONS_8 = [
     (540, 705),  # 0: Bottom center
-    (175, 685),  # 1: Bottom left
-    (172, 510),  # 2: Mid left
-    (180, 335),  # 3: Upper left
-    (900, 335),  # 4: Upper right
-    (908, 510),  # 5: Mid right
-    (905, 685),  # 6: Bottom right
-    (180, 165),  # 7: Top-left (8th player)
+    (172, 698),  # 1: Bottom left
+    (172, 518),  # 2: Mid left
+    (172, 340),  # 3: Upper left
+    (908, 340),  # 4: Upper right
+    (908, 518),  # 5: Mid right
+    (908, 698),  # 6: Bottom right
+    (172, 162),  # 7: Top-left (8th player)
 ]
 
 
@@ -581,7 +581,7 @@ def render_showdown_card(
     for idx, seat in enumerate(table.seats[:8]):
         sx, sy = _SEAT_POSITIONS_8[idx]
         is_winner = seat.user_id in result.winners
-        box_w, box_h = 336, 170
+        box_w, box_h = 336, 164
         bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
         outline_col = "#F59E0B" if is_winner else "#64748B"
         draw.rounded_rectangle((bx0, by0, bx1, by1), radius=20, fill=(15, 23, 42, 242), outline=outline_col, width=5 if is_winner else 2)
@@ -602,7 +602,7 @@ def render_showdown_card(
             for ci, c in enumerate(seat.cards):
                 wild = is_wild_card(c, table.config.variation, hukam_rank)
                 sp = get_card_sprite(c, wild=wild)
-                _paste_card_with_shadow(canvas, sp, (bx0 + 90 + ci * 78, by0 + 128), angle=0, scale=0.42)
+                _paste_card_with_shadow(canvas, sp, (bx0 + 90 + ci * 78, by0 + 122), angle=0, scale=0.41)
 
     # Royal Gold Winner Banner at top
     winner_names = ", ".join(
