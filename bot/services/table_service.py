@@ -34,6 +34,7 @@ class TableService:
         self.pending_configs: dict[tuple[int, int], TableConfig] = {}
         self._watchdogs: dict[str, asyncio.Task[Any]] = {}
         self._lobby_timers: dict[str, asyncio.Task[Any]] = {}
+        self._lobby_deadlines: dict[str, float] = {}
         self._ai = TeenPattiBotAI()
 
     def get_table_by_chat(self, chat_id: int) -> TableState | None:
@@ -125,6 +126,11 @@ class TableService:
             lines.append(f"  {i}. {tag} <b>{s.display_name}</b> ({s.chips:,} 🪙)")
         if len(table.seats) < 2:
             lines.append("\n<i>Waiting for at least 2 players...</i>")
+        else:
+            deadline = self._lobby_deadlines.get(table.table_id)
+            if deadline:
+                rem = max(0, int(deadline - time.monotonic()))
+                lines.append(f"\n⏳ Auto-starting in <b>{rem}s</b> (or tap Force Start)")
         return "\n".join(lines)
 
     async def sync_active_db(self, table: TableState) -> None:
@@ -144,10 +150,12 @@ class TableService:
 
     async def start_lobby_countdown(self, bot: Bot, table: TableState, seconds: int) -> None:
         self._cancel_lobby_timer(table.table_id)
+        self._lobby_deadlines[table.table_id] = time.monotonic() + seconds
 
         async def _timer() -> None:
             try:
                 await asyncio.sleep(seconds)
+                self._lobby_deadlines.pop(table.table_id, None)
                 if table.phase == "LOBBY" and len(table.seats) >= 2:
                     await self.begin_round(bot, table)
             except asyncio.CancelledError:
@@ -156,6 +164,7 @@ class TableService:
         self._lobby_timers[table.table_id] = asyncio.create_task(_timer())
 
     def _cancel_lobby_timer(self, table_id: str) -> None:
+        self._lobby_deadlines.pop(table_id, None)
         task = self._lobby_timers.pop(table_id, None)
         if task and not task.done():
             task.cancel()
@@ -165,6 +174,25 @@ class TableService:
         if task and not task.done():
             task.cancel()
 
+    def _arm_sideshow_watchdog(self, bot: Bot, table: TableState) -> None:
+        self._cancel_watchdog(table.table_id)
+        timeout = max(15, table.config.turn_timeout_seconds)
+
+        async def _watch_ss() -> None:
+            try:
+                req = table.pending_sideshow
+                if req is None or table.phase != "SIDESHOW":
+                    return
+                await asyncio.sleep(timeout)
+                if table.phase == "SIDESHOW" and table.pending_sideshow == req:
+                    res = table.respond_sideshow(req.target_id, accept=False)
+                    await self.handle_post_action(bot, table, res)
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+
+        self._watchdogs[table.table_id] = asyncio.create_task(_watch_ss())
     def _arm_watchdog(self, bot: Bot, table: TableState) -> None:
         self._cancel_watchdog(table.table_id)
         timeout = max(15, table.config.turn_timeout_seconds)
@@ -226,7 +254,8 @@ class TableService:
         img_bytes = await render_async(render_table_state, table, avatars, quality)
 
         cur = table.current_seat
-        turn_line = f"⏳ Turn: <b>{cur.display_name}</b>" if cur else ""
+        rem_s = max(0, int(table.config.turn_timeout_seconds - (time.monotonic() - table.turn_started_at)))
+        turn_line = f"⏳ Turn: <b>{cur.display_name}</b> ({rem_s}s)" if cur else ""
         caption = (
             f"🃏 <b>Teen Patti ({table.config.variation.upper()})</b>  •  Pot: <b>{table.pot:,}</b>\n"
             f"{table.last_action_text}\n{turn_line}"
@@ -236,6 +265,12 @@ class TableService:
 
         if table.phase == "PLAYING" and cur and not cur.is_bot:
             self._arm_watchdog(bot, table)
+        elif table.phase == "SIDESHOW" and table.pending_sideshow is not None:
+            target = table.get_seat(table.pending_sideshow.target_id)
+            if target and not target.is_bot:
+                self._arm_sideshow_watchdog(bot, table)
+            else:
+                self._cancel_watchdog(table.table_id)
         else:
             self._cancel_watchdog(table.table_id)
 

@@ -560,8 +560,11 @@ def render_table_state(
             draw.text((bx1 - 12, by0 + 113), f"+{seat.current_round_bet:,}", fill="#6EE7B7", font=get_font(19, bold=True), anchor="rm")
 
         if is_turn:
-            draw.rounded_rectangle((sx - 66, by0 - 18, sx + 66, by0 + 12), radius=11, fill="#38BDF8")
-            draw.text((sx, by0 - 3), "TURN", fill="#0F172A", font=get_font(18, bold=True), anchor="mm")
+            rem_s = max(0, int(table.config.turn_timeout_seconds - (time.monotonic() - table.turn_started_at)))
+            badge_col = "#EF4444" if rem_s <= 15 else "#38BDF8"
+            badge_fg = "#FFFFFF" if rem_s <= 15 else "#0F172A"
+            draw.rounded_rectangle((sx - 82, by0 - 18, sx + 82, by0 + 12), radius=11, fill=badge_col)
+            draw.text((sx, by0 - 3), f"TURN • {rem_s}s", fill=badge_fg, font=get_font(17, bold=True), anchor="mm")
 
     return _encode_jpeg(canvas, quality=quality)
 
