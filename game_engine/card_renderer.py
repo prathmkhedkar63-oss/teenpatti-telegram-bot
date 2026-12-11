@@ -32,6 +32,8 @@ _MAX_CARD_CACHE = 54
 _FONT_CACHE: dict[tuple[bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
 _TABLE_BG_CACHE: Image.Image | None = None
 _TABLE_BG_PATH = Path(__file__).resolve().parent.parent / "assets" / "table_bg.jpg"
+_ELEMENTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "elements"
+_ELEMENT_CACHE: dict[tuple[str, int], Image.Image] = {}
 _LAST_RENDER_TS = 0.0
 
 CARD_W, CARD_H = 160, 232
@@ -85,11 +87,28 @@ def clear_idle_render_caches(max_idle_seconds: float = 45.0) -> int:
     global _LAST_RENDER_TS, _TABLE_BG_CACHE
     if _LAST_RENDER_TS == 0.0 or (time.monotonic() - _LAST_RENDER_TS) < max_idle_seconds:
         return 0
-    cleared = len(_CARD_SPRITE_CACHE) + len(_FONT_CACHE) + (1 if _TABLE_BG_CACHE is not None else 0)
+    cleared = len(_CARD_SPRITE_CACHE) + len(_FONT_CACHE) + len(_ELEMENT_CACHE) + (1 if _TABLE_BG_CACHE is not None else 0)
     _CARD_SPRITE_CACHE.clear()
     _FONT_CACHE.clear()
+    _ELEMENT_CACHE.clear()
     _TABLE_BG_CACHE = None
     return cleared
+
+
+def _get_element_sprite(name: str, max_dim: int) -> Image.Image | None:
+    key = (name, max_dim)
+    if key in _ELEMENT_CACHE:
+        return _ELEMENT_CACHE[key]
+    path = _ELEMENTS_DIR / f"{name}.png"
+    if not path.exists():
+        return None
+    try:
+        sp = Image.open(path).convert("RGBA")
+        sp.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        _ELEMENT_CACHE[key] = sp
+        return sp
+    except Exception:
+        return None
 
 
 def _clean_name(display_name: str, username: str = "", user_id: int = 0) -> str:
@@ -512,7 +531,13 @@ def _draw_table_base(table: TableState, show_ticker: bool = True) -> Image.Image
         outline="#FDE68A" if is_high_pot else "#D4AF37",
         width=4 if is_high_pot else 3,
     )
-    _draw_chip_cluster(draw, cx - 132, cy - 34)
+    red_stack = _get_element_sprite("chip_red", 48)
+    blue_stack = _get_element_sprite("chip_blue", 44)
+    if red_stack and blue_stack:
+        canvas.alpha_composite(blue_stack, (cx - 165, cy - 58))
+        canvas.alpha_composite(red_stack, (cx - 142, cy - 54))
+    else:
+        _draw_chip_cluster(draw, cx - 132, cy - 34)
     draw.text((cx + 18, cy - 40), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(38, bold=True), anchor="mm")
     draw.text(
         (cx, cy),
@@ -599,7 +624,11 @@ def render_table_state(
         draw.text((bx0 + 169, by0 + 113), seat.status, fill=pill_fg, font=get_font(17, bold=True), anchor="mm")
 
         if seat.current_round_bet > 0:
-            draw.ellipse((bx1 - 110, by0 + 104, bx1 - 92, by0 + 122), fill="#D97706", outline="#FDE68A", width=2)
+            vip_chip = _get_element_sprite("chip_vip", 24)
+            if vip_chip:
+                canvas.alpha_composite(vip_chip, (bx1 - 114, by0 + 101))
+            else:
+                draw.ellipse((bx1 - 110, by0 + 104, bx1 - 92, by0 + 122), fill="#D97706", outline="#FDE68A", width=2)
             draw.text((bx1 - 12, by0 + 113), f"+{seat.current_round_bet:,}", fill="#6EE7B7", font=get_font(19, bold=True), anchor="rm")
 
         if is_turn:
@@ -667,6 +696,12 @@ def render_showdown_card(
     )
     top_ev = next((result.hand_evals[uid].label for uid in result.winners if uid in result.hand_evals), "")
     draw.rounded_rectangle((140, 12, 940, 82), radius=18, fill="#78350F", outline="#FDE68A", width=3)
+    trophy_sp = _get_element_sprite("trophy", 54)
+    crown_sp = _get_element_sprite("crown", 54)
+    if trophy_sp:
+        canvas.alpha_composite(trophy_sp, (162, 20))
+    if crown_sp:
+        canvas.alpha_composite(crown_sp, (866, 25))
     draw.text(
         (540, 34),
         f"WINNER: {winner_names} (+{result.total_pot:,} chips)",
@@ -808,7 +843,12 @@ def render_player_card(
 
     ach = list(stats.get("achievements", []))
     ach_txt = "  •  ".join(ach[:4]) if ach else "No badges unlocked yet"
-    draw.text((56, 496), f"BADGES: {ach_txt}", fill="#FDE68A", font=get_font(15, bold=True))
+    medal_sp = _get_element_sprite("medal", 34)
+    if medal_sp:
+        canvas.alpha_composite(medal_sp, (56, 488))
+        draw.text((98, 496), f"BADGES: {ach_txt}", fill="#FDE68A", font=get_font(15, bold=True))
+    else:
+        draw.text((56, 496), f"BADGES: {ach_txt}", fill="#FDE68A", font=get_font(15, bold=True))
 
     return _encode_jpeg(canvas, quality=quality)
 
@@ -863,18 +903,22 @@ def render_leaderboard_card(
         draw.rounded_rectangle((cx - 72, py0 - 14, cx + 72, py0 + 14), radius=10, fill=rim_col)
         draw.text((cx, py0), rank_lbl, fill="#0F172A", font=get_font(13, bold=True), anchor="mm")
 
-        # Draw vector gold crown above #1 champion
+        # Draw 3D gold crown above #1 champion
         if idx == 0:
-            crown_pts = [
-                (cx - 18, py0 + 36),
-                (cx - 22, py0 + 20),
-                (cx - 9, py0 + 28),
-                (cx, py0 + 16),
-                (cx + 9, py0 + 28),
-                (cx + 22, py0 + 20),
-                (cx + 18, py0 + 36),
-            ]
-            draw.polygon(crown_pts, fill="#FDE68A", outline="#D4AF37")
+            crown_sp = _get_element_sprite("crown", 36)
+            if crown_sp:
+                canvas.alpha_composite(crown_sp, (cx - crown_sp.width // 2, py0 + 12))
+            else:
+                crown_pts = [
+                    (cx - 18, py0 + 36),
+                    (cx - 22, py0 + 20),
+                    (cx - 9, py0 + 28),
+                    (cx, py0 + 16),
+                    (cx + 9, py0 + 28),
+                    (cx + 22, py0 + 20),
+                    (cx + 18, py0 + 36),
+                ]
+                draw.polygon(crown_pts, fill="#FDE68A", outline="#D4AF37")
 
         clean = _clean_name(
             str(row.get("display_name", "")),
@@ -938,7 +982,11 @@ def render_leaderboard_card(
             draw.rounded_rectangle((460, y0 + 25, 460 + max(8, int(110 * wr_ratio)), y0 + 35), radius=5, fill="#10B981")
 
         # Mini chip icon + chip stack on right
-        draw.ellipse((w - 270, y0 + 20, w - 250, y0 + 40), fill="#D97706", outline="#FDE68A", width=2)
+        vip_chip = _get_element_sprite("chip_vip", 26)
+        if vip_chip:
+            canvas.alpha_composite(vip_chip, (w - 274, y0 + 17))
+        else:
+            draw.ellipse((w - 270, y0 + 20, w - 250, y0 + 40), fill="#D97706", outline="#FDE68A", width=2)
         draw.text((w - 66, y0 + 30), f"{chips:,}", fill="#FDE68A", font=get_font(22, bold=True), anchor="rm")
 
     if not entries:
