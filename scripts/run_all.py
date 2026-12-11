@@ -14,7 +14,7 @@ import orjson
 import psutil
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.types import Update
+from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, Update
 from aiohttp import web
 
 from bot.handlers import get_main_router
@@ -113,6 +113,36 @@ async def memory_cleanup_worker(rate_limiter: RateLimitMiddleware) -> None:
             logger.warning("memory_cleanup_worker error: %s", exc)
 
 
+async def register_bot_commands(bot: Bot) -> None:
+    """Register Telegram slash-command menu for all users and owners."""
+    public_cmds = [
+        BotCommand(command="start", description="Register & open Teen Patti hub"),
+        BotCommand(command="teenpatti", description="Host a live Teen Patti table"),
+        BotCommand(command="play_bot", description="Play vs Smart Bot AI"),
+        BotCommand(command="cancel", description="Cancel active table & refund pot"),
+        BotCommand(command="daily", description="Claim 24h bonus or rescue chips"),
+        BotCommand(command="wallet", description="Check chip balance"),
+        BotCommand(command="gift", description="Gift chips to another player"),
+        BotCommand(command="card", description="View your Casino Career Card"),
+        BotCommand(command="profile", description="View player profile & stats"),
+        BotCommand(command="history", description="View your last 10 rounds"),
+        BotCommand(command="leaderboard", description="Top 10 richest players"),
+        BotCommand(command="rules", description="5-page Teen Patti rulebook"),
+        BotCommand(command="help", description="List bot commands"),
+    ]
+    await bot.set_my_commands(public_cmds, scope=BotCommandScopeDefault())
+
+    admin_cmds = public_cmds + [
+        BotCommand(command="admin", description="Open Admin Control Center"),
+        BotCommand(command="settings", description="Bot settings & rules"),
+        BotCommand(command="health", description="Live RAM/CPU health monitor"),
+        BotCommand(command="systemstats", description="System & user telemetry"),
+    ]
+    for oid in config.owner_ids:
+        with contextlib.suppress(Exception):
+            await bot.set_my_commands(admin_cmds, scope=BotCommandScopeChat(chat_id=oid))
+
+
 async def main() -> None:
     if not config.bot_token:
         raise RuntimeError("BOT_TOKEN is not set. Configure .env or environment variables.")
@@ -121,6 +151,7 @@ async def main() -> None:
 
     session = AiohttpSession(limit=10)
     bot = Bot(token=config.bot_token, session=session)
+    await register_bot_commands(bot)
     dp = Dispatcher()
 
     auth_mw = AuthMiddleware()
