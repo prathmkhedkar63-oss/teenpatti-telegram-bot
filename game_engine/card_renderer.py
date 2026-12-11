@@ -467,14 +467,14 @@ def _make_circular_avatar(avatar_bytes: bytes | None, initials: str, size: int =
 
 def _seat_positions_for_count(count: int) -> list[tuple[int, int]]:
     """Return balanced, symmetric (x, y) seat positions around the 900x1200 vertical table."""
-    bottom_c = (450, 1105)
-    bottom_l = (152, 1015)
-    bottom_r = (748, 1015)
-    mid_l = (146, 825)
-    mid_r = (754, 825)
-    upper_l = (152, 635)
-    upper_r = (748, 635)
-    top_l = (156, 445)
+    bottom_c = (450, 1075)
+    bottom_l = (158, 1005)
+    bottom_r = (742, 1005)
+    mid_l = (156, 855)
+    mid_r = (744, 855)
+    upper_l = (158, 600)
+    upper_r = (742, 600)
+    top_l = (158, 435)
 
     layouts: dict[int, list[tuple[int, int]]] = {
         1: [bottom_c],
@@ -557,60 +557,67 @@ def _draw_table_base(table: TableState, show_ticker: bool = True, christmas_them
     # Top-left Mode & Boot ribbon (shown during active play, omitted on Showdown)
     if show_ticker:
         mode_lbl = f"{table.config.variation.upper()}  •  BOOT {table.config.boot_amount:,}"
-        draw.rounded_rectangle((20, 18, 290, 56), radius=14, fill=(15, 23, 42, 225), outline="#D4AF37", width=2)
-        draw.text((155, 37), mode_lbl, fill="#FDE68A", font=get_font(16, bold=True), anchor="mm")
+        ribbon_bg = (69, 10, 10, 235) if christmas_theme else (15, 23, 42, 225)
+        draw.rounded_rectangle((20, 18, 310, 60), radius=14, fill=ribbon_bg, outline="#FDE68A", width=2)
+        draw.text((165, 39), mode_lbl, fill="#FEF3C7", font=get_font(18, bold=True), anchor="mm")
 
     # Floating 3D Pot (NO box background, NO overlay — floats cleanly over the felt)
-    cx, cy = w // 2, 785
-    red_stack = _get_element_sprite("chip_red", 56)
-    blue_stack = _get_element_sprite("chip_blue", 50)
+    cx, cy = w // 2, 725
+    red_stack = _get_element_sprite("chip_red", 60)
+    blue_stack = _get_element_sprite("chip_blue", 54)
     vip_stack = _get_element_sprite("chip_vip", 34)
     if red_stack and blue_stack:
         chip_sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        ImageDraw.Draw(chip_sh).ellipse((cx - 165, cy - 16, cx - 80, cy + 8), fill=(0, 0, 0, 130))
+        ImageDraw.Draw(chip_sh).ellipse((cx - 172, cy - 16, cx - 84, cy + 10), fill=(0, 0, 0, 140))
         canvas.alpha_composite(chip_sh.filter(ImageFilter.GaussianBlur(radius=6)))
         draw = ImageDraw.Draw(canvas)
-        canvas.alpha_composite(blue_stack, (cx - 162, cy - 60))
-        canvas.alpha_composite(red_stack, (cx - 138, cy - 54))
+        canvas.alpha_composite(blue_stack, (cx - 170, cy - 62))
+        canvas.alpha_composite(red_stack, (cx - 144, cy - 56))
         if vip_stack:
-            canvas.alpha_composite(vip_stack, (cx - 118, cy - 32))
+            canvas.alpha_composite(vip_stack, (cx - 122, cy - 32))
     else:
         _draw_chip_cluster(draw, cx - 120, cy - 34)
 
-    _draw_shadow_text(draw, (cx + 24, cy - 34), f"POT: {table.pot:,}", "#FDE68A", get_font(40, bold=True), anchor="mm")
+    _draw_shadow_text(draw, (cx + 28, cy - 34), f"POT: {table.pot:,}", "#FDE68A", get_font(44, bold=True), anchor="mm")
     _draw_shadow_text(
         draw,
-        (cx, cy + 8),
+        (cx, cy + 12),
         f"Boot: {table.config.boot_amount:,}  •  Chaal: {table.current_stake * 2:,}  •  Rd #{table.round_number}",
         "#FFFFFF",
-        get_font(17, bold=True),
+        get_font(19, bold=True),
         anchor="mm",
     )
 
     # Floating Pot Limit bar
     if table.config.pot_limit > 0:
         ratio = min(1.0, table.pot / max(1, table.config.pot_limit))
-        bx0, by0, bx1, by1 = cx - 130, cy + 28, cx + 130, cy + 40
-        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=6, fill=(10, 20, 18, 210), outline="#334155", width=1)
+        bx0, by0, bx1, by1 = cx - 135, cy + 34, cx + 135, cy + 48
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=7, fill=(10, 20, 18, 225), outline="#94A3B8", width=2)
         fill_w = max(10, int((bx1 - bx0) * ratio))
         bar_col = "#EF4444" if ratio >= 0.85 else "#10B981"
-        draw.rounded_rectangle((bx0, by0, bx0 + fill_w, by1), radius=6, fill=bar_col)
-        _draw_shadow_text(draw, (cx, cy + 58), f"Limit: {table.pot:,} / {table.config.pot_limit:,}", "#E2E8F0", get_font(15, bold=True), anchor="mm")
+        draw.rounded_rectangle((bx0, by0, bx0 + fill_w, by1), radius=7, fill=bar_col)
+        _draw_shadow_text(draw, (cx, cy + 68), f"Limit: {table.pot:,} / {table.config.pot_limit:,}", "#F8FAFC", get_font(17, bold=True), anchor="mm")
     else:
-        _draw_shadow_text(draw, (cx, cy + 42), f"Mode: {table.config.variation.upper()}  •  No Limit", "#E2E8F0", get_font(17, bold=True), anchor="mm")
+        _draw_shadow_text(draw, (cx, cy + 48), f"Mode: {table.config.variation.upper()}  •  No Limit", "#F8FAFC", get_font(18, bold=True), anchor="mm")
 
-    # Hukam Wild Card on the upper felt in front of dealer's hands
+    # Hukam Wild Card on the upper felt below dealer's hands
     if table.hukam_card is not None:
         sprite = get_card_sprite(table.hukam_card, wild=True)
-        _paste_card_with_shadow(canvas, sprite, (cx, 585), angle=0, scale=0.44)
-        draw.rounded_rectangle((cx - 40, 634, cx + 40, 656), radius=8, fill=(15, 23, 42, 220), outline="#F59E0B", width=1)
-        draw.text((cx, 645), "HUKAM", fill="#FDE68A", font=get_font(13, bold=True), anchor="mm")
+        _paste_card_with_shadow(canvas, sprite, (cx, 575), angle=0, scale=0.36)
+        h_bg = (69, 10, 10, 235) if christmas_theme else (15, 23, 42, 225)
+        draw.rounded_rectangle((cx - 42, 616, cx + 42, 638), radius=8, fill=h_bg, outline="#FDE68A", width=2)
+        draw.text((cx, 627), "HUKAM", fill="#FEF3C7", font=get_font(14, bold=True), anchor="mm")
 
-    # Floating Dealer Action Callout on lower felt above bottom-center seat
+    # BIG Recent Action + Turn Callout in the open lower felt space
     if show_ticker:
         clean_status = "".join(ch for ch in table.last_action_text if 32 <= ord(ch) < 0x2600).strip()
         if clean_status:
-            _draw_shadow_text(draw, (cx, 934), clean_status[:60], "#F8FAFC", get_font(17, bold=True), anchor="mm")
+            _draw_shadow_text(draw, (cx, 912), clean_status[:48], "#FEF3C7", get_font(28, bold=True), anchor="mm")
+        cur = table.current_seat
+        if cur is not None:
+            rem_s = max(0, int(table.config.turn_timeout_seconds - (time.monotonic() - table.turn_started_at)))
+            turn_name = _clean_name(cur.display_name, cur.username, cur.user_id)[:18]
+            _draw_shadow_text(draw, (cx, 948), f"Turn: {turn_name} ({rem_s}s)", "#38BDF8", get_font(22, bold=True), anchor="mm")
     return canvas
 
 
@@ -657,47 +664,65 @@ def render_table_state(
 
     seats_to_draw = table.seats[:8]
     positions = _seat_positions_for_count(len(seats_to_draw))
-    pot_cx, pot_cy = 450, 785
+    pot_cx, pot_cy = 450, 725
 
     for idx, seat in enumerate(seats_to_draw):
         sx, sy = positions[idx]
         is_turn = cur_seat is not None and cur_seat.user_id == seat.user_id
+        is_packed = seat.status == "PACKED"
 
-        # Chips thrown onto the felt between seat and Pot HUD
-        if seat.current_round_bet > 0 and seat.status != "PACKED":
-            fx = int(sx + (pot_cx - sx) * 0.42)
-            fy = int(sy + (pot_cy - sy) * 0.42)
-            felt_chip = _get_element_sprite("chip_vip", 28)
-            if felt_chip:
-                canvas.alpha_composite(felt_chip, (fx - 14, fy - 14))
-
-        # Floating, mobile-readable seat card box
-        box_w, box_h = 282, 134
+        box_w, box_h = 294, 140
         bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
-        outline_col = "#38BDF8" if is_turn else ("#64748B" if seat.status == "PACKED" else "#D4AF37")
-        outline_w = 5 if is_turn else 3
-        bg_col = (15, 23, 42, 245) if seat.status != "PACKED" else (15, 23, 42, 190)
-        glow = (56, 189, 248, 85) if is_turn else None
-        draw = _draw_floating_seat_box(canvas, (bx0, by0, bx1, by1), 20, bg_col, outline_col, outline_w, glow_col=glow)
+        outline_col = "#38BDF8" if is_turn else ("#64748B" if is_packed else "#FDE68A")
+
+        # Soft blurred shadow halo behind seat (no hard box/overlay)
+        halo = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        hd = ImageDraw.Draw(halo)
+        hd.rounded_rectangle((bx0, by0 + 6, bx1, by1), radius=48, fill=(5, 10, 18, 120 if is_packed else 190))
+        if is_turn:
+            hd.ellipse((bx0, by0 + 16, bx0 + 100, by0 + 116), fill=(56, 189, 248, 150))
+        canvas.alpha_composite(halo.filter(ImageFilter.GaussianBlur(radius=14)))
+        draw = ImageDraw.Draw(canvas)
+
+        # Chips thrown onto the felt between seat and Pot
+        if seat.current_round_bet > 0 and not is_packed:
+            if sy > 1020:
+                fx, fy = 450, 845
+            else:
+                fx = int(sx + (pot_cx - sx) * 0.42)
+                fy = int(sy + (pot_cy - sy) * 0.42)
+            felt_chip = _get_element_sprite("chip_vip", 26)
+            if felt_chip:
+                canvas.alpha_composite(felt_chip, (fx - 13, fy - 13))
 
         clean = _clean_name(seat.display_name, seat.username, seat.user_id)
-        av = _make_circular_avatar(avatars.get(seat.user_id), clean, size=80)
-        canvas.alpha_composite(av, (bx0 + 12, by0 + 26))
-        draw.ellipse((bx0 + 12, by0 + 26, bx0 + 92, by0 + 106), outline=outline_col, width=3)
+        av = _make_circular_avatar(avatars.get(seat.user_id), clean, size=82)
+        if is_packed:
+            av.putalpha(av.getchannel("A").point(lambda a: int(a * 0.45)))
+        canvas.alpha_composite(av, (bx0 + 10, by0 + 28))
+        if not is_packed:
+            draw.ellipse((bx0 + 10, by0 + 28, bx0 + 92, by0 + 110), outline=outline_col, width=4 if is_turn else 3)
 
-        if seat.is_bot:
-            draw.rounded_rectangle((bx0 + 29, by0 + 96, bx0 + 75, by0 + 116), radius=6, fill="#7C3AED")
-            draw.text((bx0 + 52, by0 + 106), "BOT", fill="#FFFFFF", font=get_font(12, bold=True), anchor="mm")
+        if seat.is_bot and not is_packed:
+            draw.rounded_rectangle((bx0 + 24, by0 + 98, bx0 + 78, by0 + 120), radius=7, fill="#7C3AED")
+            draw.text((bx0 + 51, by0 + 109), "BOT", fill="#FFFFFF", font=get_font(14, bold=True), anchor="mm")
 
-        # Mini fanned face-down cards (drawn on right edge before text so name is never covered)
         back = get_card_sprite(None)
+        if is_packed:
+            back = back.copy()
+            back.putalpha(back.getchannel("A").point(lambda a: int(a * 0.40)))
         for ci, ang in enumerate((12, 0, -12)):
-            _paste_card_with_shadow(canvas, back, (bx1 - 36 + ci * 10, by0 + 42), angle=ang, scale=0.23)
+            _paste_card_with_shadow(canvas, back, (bx1 - 38 + ci * 10, by0 + 40), angle=ang, scale=0.23)
+
+        if is_packed:
+            draw.rounded_rectangle((bx0 + 102, by0 + 54, bx0 + 200, by0 + 86), radius=9, fill=(71, 85, 105, 180))
+            draw.text((bx0 + 151, by0 + 70), "PACKED", fill="#CBD5E1", font=get_font(15, bold=True), anchor="mm")
+            continue
 
         name = clean[:13]
-        name_font = _fit_font(draw, name, max_width=126, start_size=22, min_size=15, bold=True)
-        draw.text((bx0 + 102, by0 + 18), name, fill="#FFFFFF" if seat.status != "PACKED" else "#CBD5E1", font=name_font)
-        draw.text((bx0 + 102, by0 + 48), f"{seat.chips:,}", fill="#FDE68A", font=get_font(21, bold=True))
+        name_font = _fit_font(draw, name, max_width=132, start_size=26, min_size=18, bold=True)
+        _draw_shadow_text(draw, (bx0 + 102, by0 + 26), name, "#FFFFFF", name_font, anchor="lm")
+        _draw_shadow_text(draw, (bx0 + 102, by0 + 58), f"{seat.chips:,}", "#FDE68A", get_font(25, bold=True), anchor="lm")
 
         pill_bg, pill_fg = status_colors.get(seat.status, ("#334155", "#FFFFFF"))
         pill_txt = (
@@ -705,14 +730,11 @@ def render_table_state(
             if seat.status == "BLIND" and table.config.max_blind_rounds > 0
             else seat.status
         )
-        draw.rounded_rectangle((bx0 + 102, by0 + 88, bx0 + 188, by0 + 118), radius=9, fill=pill_bg)
-        draw.text((bx0 + 145, by0 + 103), pill_txt, fill=pill_fg, font=get_font(13, bold=True), anchor="mm")
+        draw.rounded_rectangle((bx0 + 102, by0 + 88, bx0 + 200, by0 + 120), radius=9, fill=pill_bg)
+        draw.text((bx0 + 151, by0 + 104), pill_txt, fill=pill_fg, font=get_font(16, bold=True), anchor="mm")
 
         if seat.current_round_bet > 0:
-            vip_chip = _get_element_sprite("chip_vip", 20)
-            if vip_chip:
-                canvas.alpha_composite(vip_chip, (bx1 - 96, by0 + 93))
-            draw.text((bx1 - 10, by0 + 103), f"+{seat.current_round_bet:,}", fill="#6EE7B7", font=get_font(17, bold=True), anchor="rm")
+            _draw_shadow_text(draw, (bx1 - 6, by0 + 104), f"+{seat.current_round_bet:,}", "#6EE7B7", get_font(20, bold=True), anchor="rm")
 
         if is_turn:
             total_t = max(1, table.config.turn_timeout_seconds)
@@ -720,10 +742,10 @@ def render_table_state(
             ratio_t = max(0.0, min(1.0, rem_s / total_t))
             badge_col = "#EF4444" if rem_s <= 15 else ("#F59E0B" if rem_s <= 25 else "#38BDF8")
             badge_fg = "#FFFFFF" if rem_s <= 15 else "#0F172A"
-            draw.rounded_rectangle((sx - 78, by0 - 18, sx + 78, by0 + 10), radius=10, fill=badge_col)
-            draw.text((sx, by0 - 4), f"TURN • {rem_s}s", fill=badge_fg, font=get_font(16, bold=True), anchor="mm")
-            bar_w = max(8, int((box_w - 32) * ratio_t))
-            draw.rounded_rectangle((bx0 + 16, by1 - 7, bx0 + 16 + bar_w, by1 - 2), radius=3, fill=badge_col)
+            draw.rounded_rectangle((sx - 84, by0 - 16, sx + 84, by0 + 14), radius=10, fill=badge_col)
+            draw.text((sx, by0 - 1), f"TURN • {rem_s}s", fill=badge_fg, font=get_font(18, bold=True), anchor="mm")
+            bar_w = max(8, int((box_w - 136) * ratio_t))
+            draw.rounded_rectangle((bx0 + 102, by0 + 128, bx0 + 102 + bar_w, by0 + 134), radius=3, fill=badge_col)
 
     return _encode_jpeg(canvas, quality=quality)
 
