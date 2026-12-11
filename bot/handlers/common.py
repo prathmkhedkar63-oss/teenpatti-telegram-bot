@@ -63,6 +63,34 @@ def _rules_kb(page: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[buttons])
 
 
+def build_start_hub(user_name: str, chips: int, bot_username: str, is_dm: bool) -> tuple[str, InlineKeyboardMarkup]:
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(text="🃏 Start Game", callback_data="cfg:start"),
+            InlineKeyboardButton(text="🤖 Play vs Bot", callback_data="quick:play_bot"),
+        ],
+        [
+            InlineKeyboardButton(text="🏆 Tournament", callback_data="quick:tournament"),
+            InlineKeyboardButton(text="🎁 Daily Bonus", callback_data="quick:daily"),
+        ],
+        [
+            InlineKeyboardButton(text="📖 Rules", callback_data="rules:0"),
+            InlineKeyboardButton(text="💰 Wallet", callback_data="quick:wallet"),
+        ],
+    ]
+    if is_dm and bot_username:
+        rows.append(
+            [InlineKeyboardButton(text="➕ Add Bot to Group", url=f"https://t.me/{bot_username}?startgroup=true")]
+        )
+    text = (
+        f"🃏 <b>Teen Patti Casino Hub</b>\n\n"
+        f"👋 Welcome, <b>{user_name}</b>!\n"
+        f"🪙 Chip Balance: <b>{chips:,}</b>\n\n"
+        "Tap <b>🃏 Start Game</b> below to pick a mode, set the Boot/Pot, and open a table right here!"
+    )
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, bot: Bot) -> None:
     user = message.from_user
@@ -76,43 +104,41 @@ async def cmd_start(message: Message, bot: Bot) -> None:
         dm_opened=True if is_dm else None,
     )
     me = await bot.get_me()
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="➕ Add to Group",
-                    url=f"https://t.me/{me.username}?startgroup=true",
-                ),
-                InlineKeyboardButton(text="🤖 Play vs Bot", callback_data="quick:play_bot"),
-            ],
-            [
-                InlineKeyboardButton(text="📖 Rules", callback_data="rules:0"),
-                InlineKeyboardButton(text="🎁 Daily Bonus", callback_data="quick:daily"),
-            ],
-        ]
-    )
-    welcome = "🎉 Welcome! " if info["is_new"] else "👋 Welcome back! "
-    await message.answer(
-        f"{welcome}<b>{user.full_name}</b>\n\n"
-        f"🪙 Chip Balance: <b>{info['chips']:,}</b>\n"
-        "🃏 Use /teenpatti in a group to host a live table, or /play_bot right here!",
-        parse_mode="HTML",
-        reply_markup=kb,
-    )
+    text, kb = build_start_hub(user.full_name, info["chips"], me.username or "", is_dm)
+    await message.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
+@router.callback_query(F.data == "quick:home")
+async def cb_start_home(call: CallbackQuery, bot: Bot) -> None:
+    if not call.from_user or not call.message:
+        return
+    is_dm = call.message.chat.type == "private"
+    chips = await economy_service.get_chips(call.from_user.id)
+    me = await bot.get_me()
+    text, kb = build_start_hub(call.from_user.full_name, chips, me.username or "", is_dm)
+    await call.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+    await call.answer()
+
+
+@router.callback_query(F.data == "quick:wallet")
+async def cb_quick_wallet(call: CallbackQuery) -> None:
+    if not call.from_user:
+        return
+    chips = await economy_service.get_chips(call.from_user.id)
+    await call.answer(f"🪙 Your Balance: {chips:,} chips", show_alert=True)
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     await message.answer(
         "🃏 <b>Teen Patti Bot Commands</b>\n\n"
-        "• /teenpatti [boot] [classic|muflis|ak47|hukam] — Host a table\n"
-        "• /play_bot [boot] [variation] — Play vs Smart Bot AI\n"
+        "• /start — Open Teen Patti Hub (Start Game, Modes, Boot &amp; Lobby)\n"
+        "• /play_bot [1-4] [boot] [variation] — Play vs Smart Bot AI\n"
+        "• /tournament [buy_in] — Host a Sit-n-Go Tournament\n"
         "• /cancel — Cancel active table &amp; refund pot\n"
-        "• /daily — Claim 24h chip bonus (or rescue top-up)\n"
-        "• /wallet — Check chip balance\n"
-        "• /gift @user &lt;amount&gt; — Send chips\n"
-        "• /card, /profile, /stats, /history, /leaderboard\n"
-        "• /rules — 5-page interactive rulebook",
+        "• /daily — Claim 24h bonus (with streak) or rescue top-up\n"
+        "• /wallet, /gift @user &lt;amount&gt;\n"
+        "• /card, /profile, /stats, /history, /leaderboard, /rules",
         parse_mode="HTML",
     )
 

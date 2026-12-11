@@ -130,21 +130,32 @@ class TableService:
     def lobby_text(self, table: TableState) -> str:
         lines = [
             f"🃏 <b>TEEN PATTI LOBBY</b>  |  Mode: <b>{table.config.variation.upper()}</b>",
-            f"🪙 Boot: <b>{table.config.boot_amount:,}</b>  •  Seed Pot: <b>+{table.config.seed_pot:,}</b>",
+            f"🪙 Boot: <b>{table.config.boot_amount:,}</b>  •  Pot Limit: <b>{table.config.pot_limit:,}</b>"
+            if table.config.pot_limit > 0
+            else f"🪙 Boot: <b>{table.config.boot_amount:,}</b>  •  Pot Limit: <b>No Limit</b>",
             f"💰 Projected Starting Pot: <b>{table.projected_starting_pot():,}</b>",
             f"👥 Seated ({len(table.seats)}/8):",
         ]
         for i, s in enumerate(table.seats, start=1):
             tag = "🤖" if s.is_bot else "👤"
-            lines.append(f"  {i}. {tag} <b>{s.display_name}</b> ({s.chips:,} 🪙)")
+            lines.append(f"  {i}. {tag} <b>{html.escape(s.display_name)}</b> ({s.chips:,} 🪙)")
         if len(table.seats) < 2:
             lines.append("\n<i>Waiting for at least 2 players...</i>")
         else:
-            deadline = self._lobby_deadlines.get(table.table_id)
-            if deadline:
-                rem = max(0, int(deadline - time.monotonic()))
-                lines.append(f"\n⏳ Auto-starting in <b>{rem}s</b> (or tap Force Start)")
+            rem = self.remaining_lobby_seconds(table.table_id)
+            if rem > 0:
+                lines.append(f"\n⏳ Match auto-starts in <b>{rem}s</b> (or tap Force Start)")
         return "\n".join(lines)
+
+    def remaining_lobby_seconds(self, table_id: str) -> int:
+        deadline = self._lobby_deadlines.get(table_id)
+        if not deadline:
+            return 0
+        return max(0, int(deadline - time.monotonic()))
+
+    def has_active_lobby_timer(self, table_id: str) -> bool:
+        task = self._lobby_timers.get(table_id)
+        return bool(task and not task.done())
 
     async def sync_active_db(self, table: TableState) -> None:
         tables = await db.load("active_tables")

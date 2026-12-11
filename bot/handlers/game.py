@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import html
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -23,7 +24,23 @@ VARIATIONS: tuple[Variation, ...] = ("classic", "muflis", "ak47", "hukam")
 _CUSTOM_INPUT_WAIT: dict[tuple[int, int], str] = {}
 
 
-def _config_keyboard(cfg: TableConfig, allow_custom_boot: bool, allow_seed_pot: bool) -> InlineKeyboardMarkup:
+def _mode_select_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🃏 Classic", callback_data="cfg:mode:classic"),
+                InlineKeyboardButton(text="🔄 Muflis", callback_data="cfg:mode:muflis"),
+            ],
+            [
+                InlineKeyboardButton(text="🔥 AK47", callback_data="cfg:mode:ak47"),
+                InlineKeyboardButton(text="👑 Hukam", callback_data="cfg:mode:hukam"),
+            ],
+            [InlineKeyboardButton(text="⬅️ Back", callback_data="quick:home")],
+        ]
+    )
+
+
+def _config_keyboard(cfg: TableConfig, allow_custom_boot: bool) -> InlineKeyboardMarkup:
     boot_presets = [50, 100, 500, 1000, 5000]
     row_boot = [
         InlineKeyboardButton(
@@ -40,29 +57,7 @@ def _config_keyboard(cfg: TableConfig, allow_custom_boot: bool, allow_seed_pot: 
         for b in boot_presets[3:]
     ]
     if allow_custom_boot:
-        row_boot2.append(InlineKeyboardButton(text="✏️ Custom Boot", callback_data="cfg:custom:boot"))
-
-    rows = [row_boot, row_boot2]
-
-    if allow_seed_pot:
-        seed_row = [
-            InlineKeyboardButton(
-                text=("✅ " if cfg.seed_pot == sp else "") + f"+{sp:,} Seed",
-                callback_data=f"cfg:seed:{sp}",
-            )
-            for sp in (0, 500, 2000)
-        ]
-        seed_row.append(InlineKeyboardButton(text="✏️ Custom", callback_data="cfg:custom:seed"))
-        rows.append(seed_row)
-
-    var_row = [
-        InlineKeyboardButton(
-            text=("✅ " if cfg.variation == v else "") + v.upper(),
-            callback_data=f"cfg:var:{v}",
-        )
-        for v in VARIATIONS
-    ]
-    rows.append(var_row)
+        row_boot2.append(InlineKeyboardButton(text="✏️ Custom", callback_data="cfg:custom:boot"))
 
     pl_row = [
         InlineKeyboardButton(
@@ -71,26 +66,46 @@ def _config_keyboard(cfg: TableConfig, allow_custom_boot: bool, allow_seed_pot: 
         )
         for m in (64, 128, 256, 0)
     ]
-    rows.append(pl_row)
-    rows.append(
-        [
-            InlineKeyboardButton(text="🚀 Open Lobby", callback_data="cfg:open"),
-            InlineKeyboardButton(text="❌ Cancel", callback_data="cfg:abort"),
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            row_boot,
+            row_boot2,
+            pl_row,
+            [
+                InlineKeyboardButton(text="🚀 Open Lobby", callback_data="cfg:open"),
+                InlineKeyboardButton(text="⬅️ Change Mode", callback_data="cfg:start"),
+            ],
         ]
     )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _config_text(cfg: TableConfig) -> str:
     pl_txt = "No Limit" if cfg.pot_limit_multiplier == 0 else f"{cfg.pot_limit:,} ({cfg.pot_limit_multiplier}×)"
     return (
-        "⚙️ <b>Teen Patti Table Configurator</b>\n\n"
-        f"• <b>Boot / Ante:</b> <code>{cfg.boot_amount:,}</code> 🪙\n"
-        f"• <b>Creator Seed Pot:</b> <code>+{cfg.seed_pot:,}</code> 🪙\n"
-        f"• <b>Variation:</b> <code>{cfg.variation.upper()}</code>\n"
+        f"⚙️ <b>Setup Table — {cfg.variation.upper()}</b>\n\n"
+        f"• <b>Boot / Pot Entry:</b> <code>{cfg.boot_amount:,}</code> 🪙\n"
         f"• <b>Max Chaal:</b> <code>{cfg.max_chaal:,}</code> ({cfg.max_chaal_multiplier}×)\n"
         f"• <b>Pot Limit:</b> <code>{pl_txt}</code>\n"
-        f"• <b>Max Blind Rounds:</b> <code>{cfg.max_blind_rounds or 'Unlimited'}</code>"
+        f"• <b>Max Blind Rounds:</b> <code>{cfg.max_blind_rounds or 'Unlimited'}</code>\n\n"
+        "<i>Pick your Boot amount &amp; tap 🚀 Open Lobby:</i>"
+    )
+
+
+async def _send_dm_activate_prompt(bot: Bot, chat_id: int, display_name: str) -> None:
+    me = await bot.get_me()
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📩 Open Bot & Press START", url=f"https://t.me/{me.username}?start=join")]
+        ]
+    )
+    await bot.send_message(
+        chat_id,
+        f"🔒 <b>{html.escape(display_name)}</b>, activate private card delivery once!\n\n"
+        "1️⃣ Tap <b>📩 Open Bot &amp; Press START</b> below\n"
+        "2️⃣ Press <b>START</b> at the bottom of that chat\n"
+        "3️⃣ Come back here and tap <b>🪑 Join Table</b>!",
+        parse_mode="HTML",
+        reply_markup=kb,
     )
 
 
@@ -115,7 +130,15 @@ async def _build_default_config(boot_override: int | None = None, var_override: 
     )
 
 
-async def _open_lobby_message(bot: Bot, chat_id: int, creator_id: int, username: str, display_name: str, cfg: TableConfig) -> None:
+async def _open_lobby_message(
+    bot: Bot,
+    chat_id: int,
+    creator_id: int,
+    username: str,
+    display_name: str,
+    cfg: TableConfig,
+    edit_message: Message | None = None,
+) -> None:
     if table_service.get_table_by_chat(chat_id) is not None:
         await bot.send_message(chat_id, "⚠️ A Teen Patti table is already active in this chat. Use /cancel first.")
         return
@@ -134,6 +157,18 @@ async def _open_lobby_message(bot: Bot, chat_id: int, creator_id: int, username:
 
     settings = await db.get_settings()
     countdown = int(settings.get("lobby_countdown_seconds", 30))
+    await table_service.start_lobby_countdown(bot, table, countdown)
+
+    if edit_message is not None:
+        with contextlib.suppress(TelegramBadRequest):
+            await edit_message.edit_text(
+                table_service.lobby_text(table),
+                parse_mode="HTML",
+                reply_markup=table_service.lobby_keyboard(table),
+            )
+            table.message_id = edit_message.message_id
+            return
+
     msg = await bot.send_message(
         chat_id,
         table_service.lobby_text(table),
@@ -141,69 +176,43 @@ async def _open_lobby_message(bot: Bot, chat_id: int, creator_id: int, username:
         reply_markup=table_service.lobby_keyboard(table),
     )
     table.message_id = msg.message_id
-    await table_service.start_lobby_countdown(bot, table, countdown)
-
-
-@router.message(Command("teenpatti"))
-async def cmd_teenpatti(message: Message, bot: Bot) -> None:
-    if not message.from_user:
-        return
-    settings = await db.get_settings()
-    if not settings.get("tables_enabled", True):
-        await message.answer("🚫 Teen Patti tables are currently disabled by an admin.")
-        return
-    if table_service.get_table_by_chat(message.chat.id) is not None:
-        await message.answer("⚠️ A table is already running in this chat. Use /cancel to close it.")
-        return
-
-    u = message.from_user
-    await economy_service.ensure_user(u.id, username=u.username or "", display_name=u.full_name)
-
-    if not await table_service.ensure_dm_open(bot, u.id):
-        me = await bot.get_me()
-        await message.answer(
-            f"🔒 <b>{u.full_name}</b>, please start me in DM first so I can send your secret cards!\n"
-            f"👉 <a href='https://t.me/{me.username}?start=dm'>Open Bot DM</a>",
-            parse_mode="HTML",
-        )
-        return
-
-    parts = (message.text or "").split()[1:]
-    boot_arg: int | None = None
-    var_arg: str | None = None
-    for p in parts:
-        if p.isdigit():
-            boot_arg = int(p)
-        elif p.lower() in VARIATIONS:
-            var_arg = p.lower()
-
-    cfg = await _build_default_config(boot_arg, var_arg)
-    if boot_arg is not None or var_arg is not None:
-        await _open_lobby_message(bot, message.chat.id, u.id, u.username or "", u.full_name, cfg)
-        return
-
-    table_service.pending_configs[(message.chat.id, u.id)] = cfg
-    kb = _config_keyboard(
-        cfg,
-        allow_custom_boot=bool(settings.get("allow_custom_boot", True)),
-        allow_seed_pot=bool(settings.get("allow_seed_pot", True)),
-    )
-    await message.answer(_config_text(cfg), parse_mode="HTML", reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("cfg:"))
 async def cb_config(call: CallbackQuery, bot: Bot) -> None:
     if not call.from_user or not call.message:
         return
-    key = (call.message.chat.id, call.from_user.id)
-    cfg = table_service.pending_configs.get(key)
-    if cfg is None:
-        await call.answer("⚠️ Only the table creator can configure this.", show_alert=True)
-        return
-
+    u = call.from_user
+    key = (call.message.chat.id, u.id)
     parts = call.data.split(":")
     action = parts[1]
     settings = await db.get_settings()
+
+    if action == "start":
+        if not settings.get("tables_enabled", True):
+            await call.answer("🚫 Teen Patti tables are currently disabled.", show_alert=True)
+            return
+        if table_service.get_table_by_chat(call.message.chat.id) is not None:
+            await call.answer("⚠️ A table is already active here. Use /cancel first.", show_alert=True)
+            return
+        await economy_service.ensure_user(u.id, username=u.username or "", display_name=u.full_name)
+        if not await table_service.ensure_dm_open(bot, u.id):
+            await call.answer("Activate Bot DM first!", show_alert=True)
+            await _send_dm_activate_prompt(bot, call.message.chat.id, u.full_name)
+            return
+        table_service.pending_configs[key] = await _build_default_config()
+        await call.message.edit_text(
+            "🃏 <b>Step 1/2 — Select Game Mode</b>\n\nChoose a Teen Patti variation:",
+            parse_mode="HTML",
+            reply_markup=_mode_select_keyboard(),
+        )
+        await call.answer()
+        return
+
+    cfg = table_service.pending_configs.get(key)
+    if cfg is None:
+        await call.answer("⚠️ Only the host who tapped Start Game can configure this.", show_alert=True)
+        return
 
     if action == "abort":
         table_service.pending_configs.pop(key, None)
@@ -213,41 +222,34 @@ async def cb_config(call: CallbackQuery, bot: Bot) -> None:
 
     if action == "open":
         table_service.pending_configs.pop(key, None)
-        with contextlib.suppress(TelegramBadRequest):
-            await call.message.delete()
         await _open_lobby_message(
             bot,
             call.message.chat.id,
-            call.from_user.id,
-            call.from_user.username or "",
-            call.from_user.full_name,
+            u.id,
+            u.username or "",
+            u.full_name,
             cfg,
+            edit_message=call.message,
         )
         await call.answer("Lobby opened!")
         return
 
-    if action == "boot":
-        cfg.boot_amount = int(parts[2])
-    elif action == "seed":
-        cfg.seed_pot = int(parts[2])
-    elif action == "var":
+    if action == "mode":
         cfg.variation = parts[2]  # type: ignore[assignment]
+    elif action == "boot":
+        cfg.boot_amount = int(parts[2])
     elif action == "pl":
         cfg.pot_limit_multiplier = int(parts[2])
     elif action == "custom":
         _CUSTOM_INPUT_WAIT[key] = parts[2]
         await call.message.answer(
-            f"✏️ Reply with your custom <b>{parts[2].upper()}</b> chip amount (number):",
+            f"✏️ Reply with your custom <b>BOOT</b> chip amount (number):",
             parse_mode="HTML",
         )
         await call.answer()
         return
 
-    kb = _config_keyboard(
-        cfg,
-        allow_custom_boot=bool(settings.get("allow_custom_boot", True)),
-        allow_seed_pot=bool(settings.get("allow_seed_pot", True)),
-    )
+    kb = _config_keyboard(cfg, allow_custom_boot=bool(settings.get("allow_custom_boot", True)))
     await call.message.edit_text(_config_text(cfg), parse_mode="HTML", reply_markup=kb)
     await call.answer()
 
@@ -267,14 +269,8 @@ async def handle_custom_cfg_input(message: Message) -> None:
     if field_name == "boot":
         min_b, max_b = int(settings.get("min_boot", 10)), int(settings.get("max_boot", 50000))
         cfg.boot_amount = max(min_b, min(max_b, val))
-    elif field_name == "seed":
-        cfg.seed_pot = max(0, val)
 
-    kb = _config_keyboard(
-        cfg,
-        allow_custom_boot=bool(settings.get("allow_custom_boot", True)),
-        allow_seed_pot=bool(settings.get("allow_seed_pot", True)),
-    )
+    kb = _config_keyboard(cfg, allow_custom_boot=bool(settings.get("allow_custom_boot", True)))
     await message.answer(_config_text(cfg), parse_mode="HTML", reply_markup=kb)
 
 
@@ -296,12 +292,7 @@ async def _start_bot_match(
         await bot.send_message(chat_id, "⚠️ A table is already active in this chat. Use /cancel first.")
         return
     if not await table_service.ensure_dm_open(bot, user_id):
-        me = await bot.get_me()
-        await bot.send_message(
-            chat_id,
-            f"🔒 Please <a href='https://t.me/{me.username}?start=dm'>open Bot DM</a> first so I can send your secret cards!",
-            parse_mode="HTML",
-        )
+        await _send_dm_activate_prompt(bot, chat_id, display_name)
         return
 
     await economy_service.ensure_user(user_id, username=username, display_name=display_name)
@@ -374,11 +365,7 @@ async def cmd_tournament(message: Message, bot: Bot) -> None:
     u = message.from_user
     await economy_service.ensure_user(u.id, username=u.username or "", display_name=u.full_name)
     if not await table_service.ensure_dm_open(bot, u.id):
-        me = await bot.get_me()
-        await message.answer(
-            f"🔒 <a href='https://t.me/{me.username}?start=dm'>Open Bot DM</a> first to join a Tournament!",
-            parse_mode="HTML",
-        )
+        await _send_dm_activate_prompt(bot, message.chat.id, u.full_name)
         return
 
     parts = (message.text or "").split()[1:]
@@ -415,6 +402,31 @@ async def cb_quick_play_bot(call: CallbackQuery, bot: Bot) -> None:
         call.from_user.full_name,
         None,
         None,
+    )
+
+
+@router.callback_query(F.data == "quick:tournament")
+async def cb_quick_tournament(call: CallbackQuery, bot: Bot) -> None:
+    if not call.from_user or not call.message:
+        return
+    u = call.from_user
+    settings = await db.get_settings()
+    if not settings.get("tables_enabled", True):
+        await call.answer("🚫 Tables are currently disabled.", show_alert=True)
+        return
+    if table_service.get_table_by_chat(call.message.chat.id) is not None:
+        await call.answer("⚠️ A table is already active here. Use /cancel first.", show_alert=True)
+        return
+    await economy_service.ensure_user(u.id, username=u.username or "", display_name=u.full_name)
+    if not await table_service.ensure_dm_open(bot, u.id):
+        await call.answer("Activate Bot DM first!", show_alert=True)
+        await _send_dm_activate_prompt(bot, call.message.chat.id, u.full_name)
+        return
+    cfg = await _build_default_config(boot_override=500, var_override="classic")
+    cfg.seed_pot = 1000
+    await call.answer("Tournament Lobby opened!")
+    await _open_lobby_message(
+        bot, call.message.chat.id, u.id, u.username or "", u.full_name, cfg, edit_message=call.message
     )
 
 
@@ -489,12 +501,8 @@ async def _handle_locked_table_action(
     if action == "join":
         await economy_service.ensure_user(uid, username=uname, display_name=dname)
         if not await table_service.ensure_dm_open(bot, uid):
-            me = await bot.get_me()
-            await call.answer("Open Bot DM (/start) first so I can send your cards!", show_alert=True)
-            await call.message.answer(
-                f"🔒 <b>{dname}</b>, tap <a href='https://t.me/{me.username}?start=dm'>here</a> and press Start, then Join again!",
-                parse_mode="HTML",
-            )
+            await call.answer("Tap 'Open Bot & Press START' first!", show_alert=True)
+            await _send_dm_activate_prompt(bot, call.message.chat.id, dname)
             return
         chips = await economy_service.get_chips(uid)
         try:
@@ -502,6 +510,11 @@ async def _handle_locked_table_action(
         except ValueError as e:
             await call.answer(str(e), show_alert=True)
             return
+
+        if len(table.seats) >= 2 and not table_service.has_active_lobby_timer(table.table_id):
+            settings = await db.get_settings()
+            await table_service.start_lobby_countdown(bot, table, int(settings.get("lobby_countdown_seconds", 30)))
+
         await table_service.sync_active_db(table)
         with contextlib.suppress(TelegramBadRequest):
             await call.message.edit_text(
@@ -509,6 +522,14 @@ async def _handle_locked_table_action(
                 parse_mode="HTML",
                 reply_markup=table_service.lobby_keyboard(table),
             )
+        rem_s = table_service.remaining_lobby_seconds(table.table_id)
+        timer_txt = f" • Match starts in <b>{rem_s}s</b>!" if (len(table.seats) >= 2 and rem_s > 0) else ""
+        await bot.send_message(
+            call.message.chat.id,
+            f"🪑 <a href='tg://user?id={uid}'>{html.escape(dname)}</a> joined the table! "
+            f"(<b>{len(table.seats)}/8</b>){timer_txt}",
+            parse_mode="HTML",
+        )
         await call.answer("Joined table!")
         return
 

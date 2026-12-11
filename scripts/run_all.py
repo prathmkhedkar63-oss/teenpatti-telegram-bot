@@ -129,8 +129,7 @@ async def memory_cleanup_worker(rate_limiter: RateLimitMiddleware, bot: Bot | No
 async def register_bot_commands(bot: Bot) -> None:
     """Register Telegram slash-command menu for all users and owners."""
     public_cmds = [
-        BotCommand(command="start", description="Register & open Teen Patti hub"),
-        BotCommand(command="teenpatti", description="Host a live Teen Patti table"),
+        BotCommand(command="start", description="Start Game, Select Mode & Boot Hub"),
         BotCommand(command="play_bot", description="Play vs Smart Bot AI (1-4 bots)"),
         BotCommand(command="tournament", description="Host a Sit-n-Go Tournament"),
         BotCommand(command="cancel", description="Cancel active table & refund pot"),
