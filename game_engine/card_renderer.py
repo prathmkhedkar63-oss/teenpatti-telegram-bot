@@ -373,7 +373,7 @@ def render_player_hand_card(
     # Header
     title_font = get_font(20, bold=True)
     sub_font = get_font(15, bold=False)
-    draw.text((28, 22), f"{player_name}'s Secret Hand", fill="#F8FAFC", font=title_font)
+    draw.text((28, 22), f"{_clean_name(player_name)}'s Secret Hand", fill="#F8FAFC", font=title_font)
     draw.rounded_rectangle((w - 170, 18, w - 24, 48), radius=14, fill="#1E293B", outline="#D4AF37", width=1)
     draw.text((w - 97, 33), variation.upper(), fill="#FDE68A", font=get_font(14, bold=True), anchor="mm")
 
@@ -413,7 +413,8 @@ def _make_circular_avatar(avatar_bytes: bytes | None, initials: str, size: int =
             pass
     d = ImageDraw.Draw(out)
     d.ellipse((0, 0, size - 1, size - 1), fill="#1E293B", outline="#64748B", width=2)
-    d.text((size // 2, size // 2), initials[:2].upper(), fill="#F8FAFC", font=get_font(22, bold=True), anchor="mm")
+    abbr = (initials.lstrip("@").strip() or "PL")[:2].upper()
+    d.text((size // 2, size // 2), abbr, fill="#F8FAFC", font=get_font(22, bold=True), anchor="mm")
     return out
 
 
@@ -454,7 +455,7 @@ def _get_table_bg() -> Image.Image | None:
     return None
 
 
-def _draw_table_base(table: TableState) -> Image.Image:
+def _draw_table_base(table: TableState, show_ticker: bool = True) -> Image.Image:
     w, h = 1080, 810
     canvas = _get_table_bg()
     if canvas is None:
@@ -467,8 +468,8 @@ def _draw_table_base(table: TableState) -> Image.Image:
         draw = ImageDraw.Draw(canvas)
 
     # Center Table HUD positioned cleanly on the emerald felt below the dealer
-    cx, cy = w // 2, 525
-    draw.rounded_rectangle((cx - 190, cy - 82, cx + 190, cy + 82), radius=24, fill=(6, 30, 22, 230), outline="#D4AF37", width=3)
+    cx, cy = w // 2, 540
+    draw.rounded_rectangle((cx - 190, cy - 80, cx + 190, cy + 80), radius=24, fill=(6, 30, 22, 230), outline="#D4AF37", width=3)
     _draw_chip_cluster(draw, cx - 132, cy - 34)
     draw.text((cx + 18, cy - 40), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(38, bold=True), anchor="mm")
     draw.text(
@@ -491,17 +492,18 @@ def _draw_table_base(table: TableState) -> Image.Image:
     else:
         draw.text((cx, cy + 38), f"Mode: {table.config.variation.upper()}  •  No Limit", fill="#CBD5E1", font=get_font(18, bold=True), anchor="mm")
 
-    # Hukam Wild Card on the felt in front of the dealer's hands
+    # Hukam Wild Card on the felt cleanly above the Pot HUD
     if table.hukam_card is not None:
         sprite = get_card_sprite(table.hukam_card, wild=True)
-        _paste_card_with_shadow(canvas, sprite, (cx, 395), angle=0, scale=0.40)
-        draw.text((cx, 446), "HUKAM", fill="#FDE68A", font=get_font(13, bold=True), anchor="mm")
+        _paste_card_with_shadow(canvas, sprite, (cx, 396), angle=0, scale=0.36)
+        draw.text((cx, 447), "HUKAM", fill="#FDE68A", font=get_font(13, bold=True), anchor="mm")
 
-    # Bottom status ticker (strip non-BMP emojis that render as tofu in TTF fonts)
-    clean_status = "".join(ch for ch in table.last_action_text if ord(ch) < 0x2600).strip()
-    if clean_status:
-        draw.rounded_rectangle((cx - 260, h - 30, cx + 260, h - 4), radius=10, fill=(5, 9, 18, 215))
-        draw.text((cx, h - 17), clean_status[:90], fill="#F8FAFC", font=get_font(16, bold=True), anchor="mm")
+    # Bottom status ticker (omitted on Showdown so bottom seat is never overlapped)
+    if show_ticker:
+        clean_status = "".join(ch for ch in table.last_action_text if 32 <= ord(ch) < 0x2600).strip()
+        if clean_status:
+            draw.rounded_rectangle((cx - 260, h - 28, cx + 260, h - 3), radius=9, fill=(5, 9, 18, 220))
+            draw.text((cx, h - 16), clean_status[:90], fill="#F8FAFC", font=get_font(16, bold=True), anchor="mm")
     return canvas
 
 
@@ -511,7 +513,7 @@ def render_table_state(
     quality: int = 88,
 ) -> bytes:
     _touch_render()
-    canvas = _draw_table_base(table)
+    canvas = _draw_table_base(table, show_ticker=False)
     draw = ImageDraw.Draw(canvas)
     avatars = avatars or {}
     cur_seat = table.current_seat
@@ -571,7 +573,7 @@ def render_showdown_card(
     quality: int = 88,
 ) -> bytes:
     _touch_render()
-    canvas = _draw_table_base(table)
+    canvas = _draw_table_base(table, show_ticker=False)
     draw = ImageDraw.Draw(canvas)
     avatars = avatars or {}
     hukam_rank = table.hukam_card.rank if table.hukam_card else None
@@ -645,8 +647,8 @@ def render_sideshow_card(
     draw.line((w // 2, 66, w // 2, h - 30), fill="#334155", width=2)
 
     sides = (
-        ("requester", requester_name, requester_cards, requester_eval, 240),
-        ("target", target_name, target_cards, target_eval, 720),
+        ("requester", _clean_name(requester_name), requester_cards, requester_eval, 240),
+        ("target", _clean_name(target_name), target_cards, target_eval, 720),
     )
     for side_key, name, cards, ev, cx in sides:
         is_win = winner_side == side_key
@@ -693,10 +695,11 @@ def render_player_card(
     draw = ImageDraw.Draw(canvas)
 
     draw.rounded_rectangle((24, 24, w - 24, h - 24), radius=24, fill=(15, 23, 42, 220), outline="#D4AF37", width=3)
-    av = _make_circular_avatar(avatar_bytes, display_name, size=110)
+    clean_player = _clean_name(display_name, username)
+    av = _make_circular_avatar(avatar_bytes, clean_player, size=110)
     canvas.alpha_composite(av, (56, 56))
 
-    draw.text((190, 68), display_name[:22], fill="#F8FAFC", font=get_font(28, bold=True))
+    draw.text((190, 68), clean_player[:22], fill="#F8FAFC", font=get_font(28, bold=True))
     draw.text((190, 106), f"@{username}" if username else "Player", fill="#94A3B8", font=get_font(16))
     tier = _chip_rank_tier(chips)
     draw.rounded_rectangle((190, 138, 370, 170), radius=12, fill="#1E293B", outline="#D4AF37", width=1)
@@ -747,7 +750,7 @@ def render_leaderboard_card(entries: Sequence[dict[str, Any]], quality: int = 88
         )
         rank_txt = medals.get(idx, f"#{idx}")
         draw.text((70, y0 + 27), rank_txt, fill="#FDE68A", font=get_font(20, bold=True), anchor="mm")
-        name = str(row.get("display_name", "Player"))[:22]
+        name = _clean_name(str(row.get("display_name", "Player")))[:22]
         chips = int(row.get("chips", 0))
         wins = int(row.get("games_won", 0))
         draw.text((115, y0 + 27), name, fill="#F8FAFC", font=get_font(18, bold=True), anchor="lm")
