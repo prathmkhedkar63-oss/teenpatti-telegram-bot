@@ -111,6 +111,7 @@ async def _build_default_config(boot_override: int | None = None, var_override: 
         turn_timeout_seconds=int(settings.get("turn_timeout_seconds", 45)),
         sideshow_enabled=bool(settings.get("sideshow_enabled", True)),
         allow_blind_show=bool(settings.get("allow_blind_show", False)),
+        action_classic_deal=bool(settings.get("action_classic_deal", True)),
     )
 
 

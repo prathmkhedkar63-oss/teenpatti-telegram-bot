@@ -114,3 +114,21 @@ def test_pot_limit_auto_show():
     res = table.bet(1, is_raise=True)  # +200 -> pot = 400 >= pot_limit
     assert res["finished"] is True
     assert "Pot Limit" in res["showdown"].reason
+
+
+def test_action_classic_deal_fair_multi_strong_hands():
+    from game_engine.hand_evaluator import HandCategory, evaluate_hand
+
+    cfg = TableConfig(boot_amount=100, variation="classic", action_classic_deal=True)
+    table = TableState.create(chat_id=1, creator_id=1, config=cfg)
+    for uid in (1, 2, 3, 4):
+        table.join_seat(uid, f"u{uid}", f"P{uid}", 5000)
+
+    table.start_round()
+    all_cards = [c for s in table.seats for c in s.cards]
+    assert len(all_cards) == 12
+    assert len({c.code for c in all_cards}) == 12  # Strictly distinct 52-card deal
+
+    cats = [evaluate_hand(s.cards, "classic").category for s in table.seats]
+    assert sum(1 for c in cats if c >= HandCategory.PAIR) >= 2
+    assert sum(1 for c in cats if c >= HandCategory.COLOR) >= 1

@@ -33,6 +33,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allow_seed_pot": True,
     "auto_delete_old_tables": True,
     "christmas_theme": True,
+    "action_classic_deal": True,
     # Table Rules
     "default_boot": 100,
     "min_boot": 10,

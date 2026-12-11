@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from game_engine.cards import Card, Deck
-from game_engine.hand_evaluator import EvaluatedHand, Variation, evaluate_hand
+from game_engine.hand_evaluator import EvaluatedHand, HandCategory, Variation, evaluate_hand
 
 SeatStatus = Literal["BLIND", "SEEN", "PACKED", "ALL_IN"]
 TablePhase = Literal["CONFIG", "LOBBY", "PLAYING", "SIDESHOW", "SHOWDOWN", "FINISHED", "CANCELLED"]
@@ -25,6 +25,7 @@ class TableConfig:
     turn_timeout_seconds: int = 45
     sideshow_enabled: bool = True
     allow_blind_show: bool = False
+    action_classic_deal: bool = False
 
     @property
     def max_chaal(self) -> int:
@@ -198,8 +199,14 @@ class TableState:
             seat.current_round_bet = boot
             seat.blind_rounds_played = 0
             seat.status = "ALL_IN" if seat.chips == 0 else "BLIND"
-            seat.cards = self._deck.deal(3)
             self.pot += boot
+
+        # Deal 3 cards per seat (with symmetric action-board sampling in Classic if enabled)
+        if self.config.action_classic_deal and self.config.variation == "classic":
+            self._deal_action_classic()
+        else:
+            for seat in self.seats:
+                seat.cards = self._deck.deal(3)
 
         # Collect optional creator seed_pot
         if self.config.seed_pot > 0:
@@ -223,6 +230,42 @@ class TableState:
         self.last_action_text = (
             f"Round #{self.round_number} started! Boot {self.config.boot_amount:,} collected."
         )
+
+    def _deal_action_classic(self, max_attempts: int = 60) -> None:
+        """100% fair symmetric rejection sampling for exciting multi-hand Classic deals.
+
+        Evaluates only the symmetric multiset of hand categories across all seats (never
+        favoring any seat, user ID, or bot) so 2-3 players get competing strong hands
+        (Pair+ / Color+ / Sequence+ / Trail) while using a real 52-card deck.
+        """
+        n_seats = len(self.seats)
+        min_strong = min(2, n_seats)
+        min_premium = 2 if n_seats >= 4 else 1
+
+        best_score = (-1, -1)
+        best_hands: list[list[Card]] = []
+        best_deck: Deck | None = None
+
+        for _ in range(max_attempts):
+            deck = Deck(shuffle=True)
+            hands = [deck.deal(3) for _ in range(n_seats)]
+            cats = [evaluate_hand(h, "classic").category for h in hands]
+            premium_cnt = sum(1 for c in cats if c >= HandCategory.COLOR)
+            strong_cnt = sum(1 for c in cats if c >= HandCategory.PAIR)
+
+            score = (premium_cnt, strong_cnt)
+            if score > best_score:
+                best_score = score
+                best_hands = hands
+                best_deck = deck
+
+            if strong_cnt >= min_strong and premium_cnt >= min_premium:
+                break
+
+        if best_deck is not None:
+            self._deck = best_deck
+        for seat, hand in zip(self.seats, best_hands):
+            seat.cards = hand
 
     def _ensure_valid_turn_index(self) -> None:
         n = len(self.seats)

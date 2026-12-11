@@ -39,6 +39,7 @@ SETTINGS_TABS: dict[str, list[str]] = {
         "allow_seed_pot",
         "auto_delete_old_tables",
         "christmas_theme",
+        "action_classic_deal",
     ],
     "rules": [
         "default_boot",
