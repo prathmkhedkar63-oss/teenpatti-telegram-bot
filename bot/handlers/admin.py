@@ -40,6 +40,7 @@ SETTINGS_TABS: dict[str, list[str]] = {
         "auto_delete_old_tables",
         "christmas_theme",
         "action_classic_deal",
+        "daily_reminder_enabled",
     ],
     "rules": [
         "default_boot",

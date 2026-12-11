@@ -8,13 +8,22 @@ import gc
 import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import orjson
 import psutil
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, BufferedInputFile, Update
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+    BufferedInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Update,
+)
 from aiohttp import web
 
 from bot.handlers import get_main_router
@@ -105,6 +114,27 @@ async def memory_cleanup_worker(rate_limiter: RateLimitMiddleware, bot: Bot | No
             rate_limiter.prune(max_age=120.0)
             clear_idle_render_caches(max_idle_seconds=45.0)
             await db.clear_finished_tables()
+
+            # 12+ AM IST daily bonus reminder to all known groups
+            if bot is not None and settings.get("daily_reminder_enabled", True):
+                now_ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+                today_str = now_ist.strftime("%Y-%m-%d")
+                if now_ist.hour == 0 and now_ist.minute >= 1 and settings.get("last_daily_reminder_date") != today_str:
+                    await db.update_setting("last_daily_reminder_date", today_str)
+                    groups = await db.load("known_groups")
+                    bonus = int(settings.get("daily_bonus_chips", 2500))
+                    kb = InlineKeyboardMarkup(
+                        inline_keyboard=[[InlineKeyboardButton(text="🎁 Claim Daily Bonus", callback_data="quick:daily")]]
+                    )
+                    msg_txt = (
+                        "🎁 <b>Daily Chip Bonus is Ready!</b>\n\n"
+                        f"🪙 Use /daily (or tap below) to claim <b>{bonus:,}+</b> free chips "
+                        "(plus up to <b>+60%</b> 7-day streak bonus)!\n"
+                        "🃏 Ready to play? Tap /start in this group!"
+                    )
+                    for gid in list(groups.keys()):
+                        with contextlib.suppress(Exception):
+                            await bot.send_message(int(gid), msg_txt, parse_mode="HTML", reply_markup=kb)
 
             # Scheduled snapshot + Owner DM .json backup
             interval_s = max(5, int(settings.get("backup_interval_minutes", 60))) * 60

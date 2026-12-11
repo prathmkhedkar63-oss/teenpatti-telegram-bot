@@ -34,6 +34,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_delete_old_tables": True,
     "christmas_theme": True,
     "action_classic_deal": True,
+    "daily_reminder_enabled": True,
+    "last_daily_reminder_date": "",
     # Table Rules
     "default_boot": 100,
     "min_boot": 10,
