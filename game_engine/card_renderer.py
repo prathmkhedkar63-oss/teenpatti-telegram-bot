@@ -1,0 +1,730 @@
+"""100% Procedural Pillow deck, card, table, sideshow, showdown & career image engine.
+
+Zero external card PNG packs required. Uses 2x supersampling + LANCZOS downsampling
+for crisp vector-like suits, pips, royal crests, and casino felt tables, encoding
+final Telegram uploads as lightweight RGB JPEGs in io.BytesIO.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import math
+import time
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from game_engine.cards import Card, RANK_LABELS
+from game_engine.hand_evaluator import EvaluatedHand, Variation, evaluate_hand, is_wild_card
+from game_engine.table_engine import Seat, ShowdownResult, TableState
+
+# Thread pool bounded to 2 workers for low-RAM Render 512MB safety
+_RENDER_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pillow-render")
+
+# Bounded caches
+_CARD_SPRITE_CACHE: OrderedDict[tuple[str, bool], Image.Image] = OrderedDict()
+_MAX_CARD_CACHE = 54
+
+_FONT_CACHE: dict[tuple[bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+_TABLE_BG_CACHE: Image.Image | None = None
+_TABLE_BG_PATH = Path(__file__).resolve().parent.parent / "assets" / "table_bg.jpg"
+_LAST_RENDER_TS = 0.0
+
+CARD_W, CARD_H = 160, 232
+SUPERSAMPLE = 2
+
+
+def _find_font_path(bold: bool = False) -> str | None:
+    candidates = (
+        [
+            "assets/fonts/Inter-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "C:/Windows/Fonts/segoeuib.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+        ]
+        if bold
+        else [
+            "assets/fonts/Inter-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ]
+    )
+    for p in candidates:
+        if Path(p).exists():
+            return p
+    return None
+
+
+def get_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    key = (bold, size)
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+    path = _find_font_path(bold=bold)
+    if path:
+        try:
+            font = ImageFont.truetype(path, size=size)
+            _FONT_CACHE[key] = font
+            return font
+        except Exception:
+            pass
+    try:
+        font = ImageFont.load_default(size=size)
+    except TypeError:
+        font = ImageFont.load_default()
+    _FONT_CACHE[key] = font
+    return font
+
+
+def clear_idle_render_caches(max_idle_seconds: float = 45.0) -> int:
+    """Free font, table background, and card sprite caches if idle longer than max_idle_seconds."""
+    global _LAST_RENDER_TS, _TABLE_BG_CACHE
+    if _LAST_RENDER_TS == 0.0 or (time.monotonic() - _LAST_RENDER_TS) < max_idle_seconds:
+        return 0
+    cleared = len(_CARD_SPRITE_CACHE) + len(_FONT_CACHE) + (1 if _TABLE_BG_CACHE is not None else 0)
+    _CARD_SPRITE_CACHE.clear()
+    _FONT_CACHE.clear()
+    _TABLE_BG_CACHE = None
+    return cleared
+
+
+def _touch_render() -> None:
+    global _LAST_RENDER_TS
+    _LAST_RENDER_TS = time.monotonic()
+
+
+def _suit_color(suit: str) -> str:
+    return "#DC2626" if suit in ("H", "D") else "#111827"
+
+
+def _draw_suit(draw: ImageDraw.ImageDraw, suit: str, cx: float, cy: float, size: float, color: str) -> None:
+    """Draw crisp vector suit shapes using Pillow polygons, ellipses, and arcs."""
+    r = size / 2.0
+    if suit == "D":
+        pts = [(cx, cy - r), (cx + r * 0.78, cy), (cx, cy + r), (cx - r * 0.78, cy)]
+        draw.polygon(pts, fill=color)
+    elif suit == "H":
+        # Two top lobes + bottom triangle
+        lobe_r = r * 0.48
+        lx = cx - lobe_r * 0.85
+        rx = cx + lobe_r * 0.85
+        ty = cy - r * 0.25
+        draw.ellipse((lx - lobe_r, ty - lobe_r, lx + lobe_r, ty + lobe_r), fill=color)
+        draw.ellipse((rx - lobe_r, ty - lobe_r, rx + lobe_r, ty + lobe_r), fill=color)
+        pts = [(cx - r * 0.92, ty + lobe_r * 0.22), (cx + r * 0.92, ty + lobe_r * 0.22), (cx, cy + r * 0.95)]
+        draw.polygon(pts, fill=color)
+    elif suit == "S":
+        # Inverted heart + stem
+        lobe_r = r * 0.42
+        by = cy + r * 0.16
+        lx = cx - lobe_r * 0.82
+        rx = cx + lobe_r * 0.82
+        draw.ellipse((lx - lobe_r, by - lobe_r, lx + lobe_r, by + lobe_r), fill=color)
+        draw.ellipse((rx - lobe_r, by - lobe_r, rx + lobe_r, by + lobe_r), fill=color)
+        pts = [(cx, cy - r * 0.96), (cx - r * 0.90, by + lobe_r * 0.05), (cx + r * 0.90, by + lobe_r * 0.05)]
+        draw.polygon(pts, fill=color)
+        stem = [(cx - r * 0.14, by), (cx + r * 0.14, by), (cx + r * 0.28, cy + r * 0.95), (cx - r * 0.28, cy + r * 0.95)]
+        draw.polygon(stem, fill=color)
+    elif suit == "C":
+        # Three trefoil lobes + stem
+        cr = r * 0.40
+        draw.ellipse((cx - cr, cy - r * 0.88, cx + cr, cy - r * 0.88 + 2 * cr), fill=color)
+        draw.ellipse((cx - r * 0.85, cy - cr * 0.15, cx - r * 0.85 + 2 * cr, cy + cr * 1.85), fill=color)
+        draw.ellipse((cx + r * 0.85 - 2 * cr, cy - cr * 0.15, cx + r * 0.85, cy + cr * 1.85), fill=color)
+        draw.ellipse((cx - cr * 0.4, cy - cr * 0.2, cx + cr * 0.4, cy + cr * 0.6), fill=color)
+        stem = [(cx - r * 0.12, cy + r * 0.2), (cx + r * 0.12, cy + r * 0.2), (cx + r * 0.26, cy + r * 0.96), (cx - r * 0.26, cy + r * 0.96)]
+        draw.polygon(stem, fill=color)
+
+
+# Normalized pip coordinates (x in 0..1, y in 0..1) inside the card pip area
+_PIP_LAYOUTS: dict[int, list[tuple[float, float, bool]]] = {
+    2: [(0.5, 0.22, False), (0.5, 0.78, True)],
+    3: [(0.5, 0.20, False), (0.5, 0.50, False), (0.5, 0.80, True)],
+    4: [(0.30, 0.22, False), (0.70, 0.22, False), (0.30, 0.78, True), (0.70, 0.78, True)],
+    5: [(0.30, 0.22, False), (0.70, 0.22, False), (0.50, 0.50, False), (0.30, 0.78, True), (0.70, 0.78, True)],
+    6: [(0.30, 0.20, False), (0.70, 0.20, False), (0.30, 0.50, False), (0.70, 0.50, False), (0.30, 0.80, True), (0.70, 0.80, True)],
+    7: [(0.30, 0.20, False), (0.70, 0.20, False), (0.50, 0.35, False), (0.30, 0.50, False), (0.70, 0.50, False), (0.30, 0.80, True), (0.70, 0.80, True)],
+    8: [(0.30, 0.20, False), (0.70, 0.20, False), (0.50, 0.35, False), (0.30, 0.50, False), (0.70, 0.50, False), (0.50, 0.65, True), (0.30, 0.80, True), (0.70, 0.80, True)],
+    9: [(0.30, 0.18, False), (0.70, 0.18, False), (0.30, 0.39, False), (0.70, 0.39, False), (0.50, 0.50, False), (0.30, 0.61, True), (0.70, 0.61, True), (0.30, 0.82, True), (0.70, 0.82, True)],
+    10: [(0.30, 0.18, False), (0.70, 0.18, False), (0.50, 0.29, False), (0.30, 0.39, False), (0.70, 0.39, False), (0.30, 0.61, True), (0.70, 0.61, True), (0.50, 0.71, True), (0.30, 0.82, True), (0.70, 0.82, True)],
+}
+
+
+def _build_card_back_sprite() -> Image.Image:
+    s = SUPERSAMPLE
+    w, h = CARD_W * s, CARD_H * s
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    # Outer ivory margin + deep navy card back
+    draw.rounded_rectangle((0, 0, w - 1, h - 1), radius=16 * s, fill="#FAF8F2", outline="#D4AF37", width=2 * s)
+    pad = 10 * s
+    draw.rounded_rectangle((pad, pad, w - pad - 1, h - pad - 1), radius=10 * s, fill="#0F172A", outline="#D4AF37", width=2 * s)
+
+    # Diamond lattice pattern
+    step = 18 * s
+    for y in range(pad + 8 * s, h - pad - 8 * s, step):
+        for x in range(pad + 8 * s, w - pad - 8 * s, step):
+            d = 5 * s
+            draw.polygon([(x, y - d), (x + d, y), (x, y + d), (x - d, y)], outline="#1E293B")
+
+    # Inner gold filigree frame
+    ipad = 18 * s
+    draw.rounded_rectangle((ipad, ipad, w - ipad - 1, h - ipad - 1), radius=6 * s, outline="#D4AF37", width=1 * s)
+
+    # Center medallion
+    cx, cy = w // 2, h // 2
+    mr = 34 * s
+    draw.ellipse((cx - mr, cy - mr, cx + mr, cy + mr), fill="#1E1B4B", outline="#D4AF37", width=2 * s)
+    font = get_font(22 * s, bold=True)
+    draw.text((cx, cy), "TP", fill="#FDE68A", font=font, anchor="mm")
+
+    return img.resize((CARD_W, CARD_H), Image.Resampling.LANCZOS)
+
+
+def _build_card_front_sprite(card: Card, wild: bool = False) -> Image.Image:
+    s = SUPERSAMPLE
+    w, h = CARD_W * s, CARD_H * s
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    border_col = "#F59E0B" if wild else "#E2DCCB"
+    border_w = 4 * s if wild else 2 * s
+    draw.rounded_rectangle((0, 0, w - 1, h - 1), radius=16 * s, fill="#FAF8F2", outline=border_col, width=border_w)
+
+    color = _suit_color(card.suit)
+    rank_lbl = card.rank_label
+    corner_font = get_font(24 * s if len(rank_lbl) == 1 else 20 * s, bold=True)
+
+    # Top-left corner index
+    draw.text((18 * s, 20 * s), rank_lbl, fill=color, font=corner_font, anchor="mm")
+    _draw_suit(draw, card.suit, 18 * s, 42 * s, 16 * s, color)
+
+    # Bottom-right inverted corner index
+    corner_layer = Image.new("RGBA", (44 * s, 60 * s), (0, 0, 0, 0))
+    cd = ImageDraw.Draw(corner_layer)
+    cd.text((22 * s, 20 * s), rank_lbl, fill=color, font=corner_font, anchor="mm")
+    _draw_suit(cd, card.suit, 22 * s, 42 * s, 16 * s, color)
+    corner_rot = corner_layer.rotate(180)
+    img.alpha_composite(corner_rot, (w - 44 * s, h - 60 * s))
+
+    # Center Art
+    cx, cy = w // 2, h // 2
+    if card.rank == 14:
+        # Ace: oversized ornate central suit emblem with subtle glow
+        glow_col = "#FEF3C7" if wild else ("#FEE2E2" if card.suit in ("H", "D") else "#E5E7EB")
+        draw.ellipse((cx - 42 * s, cy - 42 * s, cx + 42 * s, cy + 42 * s), fill=glow_col)
+        _draw_suit(draw, card.suit, cx, cy, 68 * s, color)
+    elif card.rank in (11, 12, 13):
+        # Court card: framed royal inner badge + crown crest + monogram
+        box = (32 * s, 42 * s, w - 32 * s, h - 42 * s)
+        draw.rounded_rectangle(box, radius=10 * s, fill="#F3EFE4", outline="#D4AF37", width=2 * s)
+        # Crown vector
+        crown_y = cy - 28 * s
+        crown_pts = [
+            (cx - 24 * s, crown_y + 14 * s),
+            (cx - 28 * s, crown_y - 10 * s),
+            (cx - 12 * s, crown_y + 2 * s),
+            (cx, crown_y - 16 * s),
+            (cx + 12 * s, crown_y + 2 * s),
+            (cx + 28 * s, crown_y - 10 * s),
+            (cx + 24 * s, crown_y + 14 * s),
+        ]
+        draw.polygon(crown_pts, fill="#D4AF37", outline="#92400E")
+        mono_font = get_font(46 * s, bold=True)
+        draw.text((cx, cy + 16 * s), rank_lbl, fill=color, font=mono_font, anchor="mm")
+        _draw_suit(draw, card.suit, cx, cy + 52 * s, 20 * s, color)
+    else:
+        # Pip grid for 2..10
+        pip_box_x0, pip_box_y0 = 32 * s, 32 * s
+        pip_box_w, pip_box_h = w - 64 * s, h - 64 * s
+        for px, py, _inv in _PIP_LAYOUTS[card.rank]:
+            _draw_suit(
+                draw,
+                card.suit,
+                pip_box_x0 + px * pip_box_w,
+                pip_box_y0 + py * pip_box_h,
+                26 * s,
+                color,
+            )
+
+    if wild:
+        pill_font = get_font(12 * s, bold=True)
+        draw.rounded_rectangle((w - 68 * s, 8 * s, w - 8 * s, 28 * s), radius=8 * s, fill="#F59E0B")
+        draw.text((w - 38 * s, 18 * s), "WILD", fill="#111827", font=pill_font, anchor="mm")
+
+    return img.resize((CARD_W, CARD_H), Image.Resampling.LANCZOS)
+
+
+def get_card_sprite(card: Card | None, wild: bool = False) -> Image.Image:
+    """Return cached 160x232 RGBA sprite for a Card (or card back when card is None)."""
+    _touch_render()
+    key = ("BACK" if card is None else card.code, bool(wild and card is not None))
+    if key in _CARD_SPRITE_CACHE:
+        _CARD_SPRITE_CACHE.move_to_end(key)
+        return _CARD_SPRITE_CACHE[key]
+
+    sprite = _build_card_back_sprite() if card is None else _build_card_front_sprite(card, wild=wild)
+    _CARD_SPRITE_CACHE[key] = sprite
+    while len(_CARD_SPRITE_CACHE) > _MAX_CARD_CACHE:
+        _CARD_SPRITE_CACHE.popitem(last=False)
+    return sprite
+
+
+def _paste_card_with_shadow(
+    canvas: Image.Image,
+    sprite: Image.Image,
+    center_xy: tuple[int, int],
+    angle: float = 0.0,
+    scale: float = 1.0,
+) -> None:
+    if scale != 1.0:
+        sprite = sprite.resize((int(sprite.width * scale), int(sprite.height * scale)), Image.Resampling.LANCZOS)
+    if angle != 0.0:
+        sprite = sprite.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+
+    # Soft drop shadow
+    alpha = sprite.getchannel("A")
+    shadow = Image.new("RGBA", sprite.size, (0, 0, 0, 0))
+    shadow_fill = Image.new("RGBA", sprite.size, (0, 0, 0, 110))
+    shadow.paste(shadow_fill, (0, 0), mask=alpha)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=6))
+
+    x = center_xy[0] - sprite.width // 2
+    y = center_xy[1] - sprite.height // 2
+    canvas.alpha_composite(shadow, (x + 4, y + 7))
+    canvas.alpha_composite(sprite, (x, y))
+
+
+def _encode_jpeg(img: Image.Image, quality: int = 88) -> bytes:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
+    return buf.getvalue()
+
+
+def _radial_bg(width: int, height: int, inner_rgb: tuple[int, int, int], outer_rgb: tuple[int, int, int]) -> Image.Image:
+    # Fast low-res gradient upscaled smoothly
+    gw, gh = 160, 90
+    grad = Image.new("RGBA", (gw, gh))
+    px = grad.load()
+    cx, cy = gw / 2.0, gh / 2.0
+    max_d = math.hypot(cx, cy)
+    for y in range(gh):
+        for x in range(gw):
+            t = min(1.0, math.hypot(x - cx, y - cy) / max_d)
+            r = int(inner_rgb[0] + (outer_rgb[0] - inner_rgb[0]) * t)
+            g = int(inner_rgb[1] + (outer_rgb[1] - inner_rgb[1]) * t)
+            b = int(inner_rgb[2] + (outer_rgb[2] - inner_rgb[2]) * t)
+            px[x, y] = (r, g, b, 255)
+    return grad.resize((width, height), Image.Resampling.BILINEAR)
+
+
+# ---------------------------------------------------------------------------
+# 1. Private DM Hand Card (800 x 440)
+# ---------------------------------------------------------------------------
+def render_player_hand_card(
+    cards: Sequence[Card],
+    variation: Variation = "classic",
+    pot: int = 0,
+    chaal_cost: int = 0,
+    hukam_card: Card | None = None,
+    player_name: str = "Player",
+    quality: int = 88,
+) -> bytes:
+    _touch_render()
+    w, h = 800, 440
+    canvas = _radial_bg(w, h, (20, 35, 62), (11, 18, 32))
+    draw = ImageDraw.Draw(canvas)
+
+    hukam_rank = hukam_card.rank if hukam_card else None
+    ev = evaluate_hand(cards, variation=variation, hukam_rank=hukam_rank)
+
+    # Header
+    title_font = get_font(20, bold=True)
+    sub_font = get_font(15, bold=False)
+    draw.text((28, 22), f"{player_name}'s Secret Hand", fill="#F8FAFC", font=title_font)
+    draw.rounded_rectangle((w - 170, 18, w - 24, 48), radius=14, fill="#1E293B", outline="#D4AF37", width=1)
+    draw.text((w - 97, 33), variation.upper(), fill="#FDE68A", font=get_font(14, bold=True), anchor="mm")
+
+    # 3 fanned cards at -10, 0, +10 degrees
+    angles = (10, 0, -10)
+    positions = ((265, 195), (400, 182), (535, 195))
+    for card, ang, pos in zip(cards, angles, positions):
+        wild = is_wild_card(card, variation, hukam_rank)
+        sprite = get_card_sprite(card, wild=wild)
+        _paste_card_with_shadow(canvas, sprite, pos, angle=ang, scale=0.95)
+
+    # Bottom glassmorphic HUD pill
+    draw.rounded_rectangle((28, 338, w - 28, 416), radius=18, fill=(15, 23, 42, 220), outline="#334155", width=2)
+    draw.text((50, 362), f"{ev.label}", fill="#38BDF8", font=get_font(22, bold=True))
+    draw.text(
+        (50, 392),
+        f"Pot: {pot:,}   •   Min Chaal: {chaal_cost:,}" + (f"   •   Hukam: {hukam_card.code}" if hukam_card else ""),
+        fill="#CBD5E1",
+        font=sub_font,
+    )
+    return _encode_jpeg(canvas, quality=quality)
+
+
+# ---------------------------------------------------------------------------
+# 2. Live Group Casino Table (1280 x 720) & 4. Showdown Card (1280 x 720)
+# ---------------------------------------------------------------------------
+def _make_circular_avatar(avatar_bytes: bytes | None, initials: str, size: int = 64) -> Image.Image:
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    if avatar_bytes:
+        try:
+            src = Image.open(io.BytesIO(avatar_bytes)).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (size, size), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+            out.paste(src, (0, 0), mask)
+            return out
+        except Exception:
+            pass
+    d = ImageDraw.Draw(out)
+    d.ellipse((0, 0, size - 1, size - 1), fill="#1E293B", outline="#64748B", width=2)
+    d.text((size // 2, size // 2), initials[:2].upper(), fill="#F8FAFC", font=get_font(22, bold=True), anchor="mm")
+    return out
+
+
+_SEAT_POSITIONS_8 = [
+    (640, 640),   # 0: Bottom center
+    (365, 618),   # 1: Bottom left
+    (145, 510),   # 2: Mid left
+    (235, 360),   # 3: Upper left
+    (1045, 360),  # 4: Upper right
+    (1135, 510),  # 5: Mid right
+    (915, 618),   # 6: Bottom right
+    (410, 275),   # 7: Top-left flanking dealer
+]
+
+
+def _draw_chip_cluster(draw: ImageDraw.ImageDraw, cx: int, cy: int) -> None:
+    colors = (("#DC2626", "#FCA5A5"), ("#2563EB", "#93C5FD"), ("#D97706", "#FDE68A"))
+    offsets = ((-16, 4), (16, 4), (0, -6))
+    for (ox, oy), (fill, rim) in zip(offsets, colors):
+        for stack_i in range(3):
+            x, y = cx + ox, cy + oy - stack_i * 4
+            draw.ellipse((x - 13, y - 9, x + 13, y + 9), fill=fill, outline=rim, width=2)
+
+
+def _get_table_bg() -> Image.Image | None:
+    global _TABLE_BG_CACHE
+    if _TABLE_BG_CACHE is not None:
+        return _TABLE_BG_CACHE.copy()
+    if _TABLE_BG_PATH.exists():
+        try:
+            bg = Image.open(_TABLE_BG_PATH).convert("RGBA")
+            if bg.size != (1280, 720):
+                bg = bg.resize((1280, 720), Image.Resampling.LANCZOS)
+            _TABLE_BG_CACHE = bg
+            return bg.copy()
+        except Exception:
+            return None
+    return None
+
+
+def _draw_table_base(table: TableState) -> Image.Image:
+    w, h = 1280, 720
+    canvas = _get_table_bg()
+    if canvas is None:
+        canvas = _radial_bg(w, h, (15, 23, 42), (5, 9, 18))
+        draw = ImageDraw.Draw(canvas)
+        draw.ellipse((110, 80, w - 110, h - 80), fill="#5C2810", outline="#D4AF37", width=6)
+        draw.ellipse((136, 106, w - 136, h - 106), fill="#0B4F3A", outline="#92400E", width=4)
+        draw.ellipse((165, 135, w - 165, h - 135), fill="#094532", outline="#115E46", width=2)
+    else:
+        draw = ImageDraw.Draw(canvas)
+
+    # Center Table HUD positioned cleanly on the emerald felt below the dealer
+    cx, cy = w // 2, 465
+    draw.rounded_rectangle((cx - 170, cy - 76, cx + 170, cy + 76), radius=22, fill=(6, 30, 22, 215), outline="#D4AF37", width=2)
+    _draw_chip_cluster(draw, cx - 115, cy - 32)
+    draw.text((cx + 15, cy - 38), f"POT: {table.pot:,}", fill="#FDE68A", font=get_font(28, bold=True), anchor="mm")
+    draw.text(
+        (cx, cy - 4),
+        f"Boot: {table.config.boot_amount:,}  •  Chaal: {table.current_stake * 2:,}  •  Rd #{table.round_number}",
+        fill="#CBD5E1",
+        font=get_font(14, bold=False),
+        anchor="mm",
+    )
+
+    # Pot Limit progress bar
+    if table.config.pot_limit > 0:
+        ratio = min(1.0, table.pot / max(1, table.config.pot_limit))
+        bx0, by0, bx1, by1 = cx - 130, cy + 16, cx + 130, cy + 30
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=6, fill="#1E293B")
+        fill_w = max(8, int((bx1 - bx0) * ratio))
+        bar_col = "#EF4444" if ratio >= 0.85 else "#10B981"
+        draw.rounded_rectangle((bx0, by0, bx0 + fill_w, by1), radius=6, fill=bar_col)
+        draw.text((cx, cy + 44), f"Pot Limit: {table.pot:,} / {table.config.pot_limit:,}", fill="#94A3B8", font=get_font(12), anchor="mm")
+    else:
+        draw.text((cx, cy + 30), f"Mode: {table.config.variation.upper()}  •  No Limit", fill="#94A3B8", font=get_font(14), anchor="mm")
+
+    # Hukam Wild Card next to pot
+    if table.hukam_card is not None:
+        sprite = get_card_sprite(table.hukam_card, wild=True)
+        _paste_card_with_shadow(canvas, sprite, (cx + 225, cy), angle=6, scale=0.48)
+        draw.text((cx + 225, cy + 66), "HUKAM", fill="#FDE68A", font=get_font(13, bold=True), anchor="mm")
+
+    # Bottom status ticker (strip non-BMP emojis that render as tofu in TTF fonts)
+    clean_status = "".join(ch for ch in table.last_action_text if ord(ch) < 0x2600).strip()
+    draw.rounded_rectangle((cx - 240, h - 34, cx + 240, h - 8), radius=10, fill=(5, 9, 18, 200))
+    draw.text((cx, h - 21), clean_status[:90], fill="#E2E8F0", font=get_font(14, bold=True), anchor="mm")
+    return canvas
+
+
+def render_table_state(
+    table: TableState,
+    avatars: dict[int, bytes | None] | None = None,
+    quality: int = 88,
+) -> bytes:
+    _touch_render()
+    canvas = _draw_table_base(table)
+    draw = ImageDraw.Draw(canvas)
+    avatars = avatars or {}
+    cur_seat = table.current_seat
+
+    status_colors = {
+        "BLIND": ("#F59E0B", "#111827"),
+        "SEEN": ("#06B6D4", "#0F172A"),
+        "PACKED": ("#475569", "#CBD5E1"),
+        "ALL_IN": ("#EF4444", "#FFFFFF"),
+    }
+
+    for idx, seat in enumerate(table.seats[:8]):
+        sx, sy = _SEAT_POSITIONS_8[idx]
+        is_turn = cur_seat is not None and cur_seat.user_id == seat.user_id
+
+        # Seat card box
+        box_w, box_h = 210, 92
+        bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
+        outline_col = "#38BDF8" if is_turn else ("#475569" if seat.status == "PACKED" else "#D4AF37")
+        outline_w = 4 if is_turn else 2
+        bg_col = (15, 23, 42, 235) if seat.status != "PACKED" else (15, 23, 42, 160)
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=16, fill=bg_col, outline=outline_col, width=outline_w)
+
+        av = _make_circular_avatar(avatars.get(seat.user_id), seat.display_name, size=56)
+        canvas.alpha_composite(av, (bx0 + 10, by0 + 18))
+
+        name = seat.display_name[:12] + (" [BOT]" if seat.is_bot else "")
+        draw.text((bx0 + 76, by0 + 16), name, fill="#F8FAFC" if seat.status != "PACKED" else "#94A3B8", font=get_font(15, bold=True))
+        draw.text((bx0 + 76, by0 + 38), f"{seat.chips:,} chips", fill="#FDE68A", font=get_font(14, bold=True))
+
+        pill_bg, pill_fg = status_colors.get(seat.status, ("#334155", "#FFFFFF"))
+        draw.rounded_rectangle((bx0 + 76, by0 + 60, bx0 + 154, by0 + 82), radius=8, fill=pill_bg)
+        draw.text((bx0 + 115, by0 + 71), seat.status, fill=pill_fg, font=get_font(11, bold=True), anchor="mm")
+
+        if seat.current_round_bet > 0:
+            draw.text((bx1 - 10, by0 + 71), f"+{seat.current_round_bet:,}", fill="#A7F3D0", font=get_font(12, bold=True), anchor="rm")
+
+        if is_turn:
+            draw.rounded_rectangle((sx - 44, by0 - 14, sx + 44, by0 + 6), radius=8, fill="#38BDF8")
+            draw.text((sx, by0 - 4), "TURN", fill="#0F172A", font=get_font(11, bold=True), anchor="mm")
+
+        # Mini fanned face-down cards
+        back = get_card_sprite(None)
+        for ci, ang in enumerate((12, 0, -12)):
+            _paste_card_with_shadow(canvas, back, (bx1 - 24 + ci * 10, by0 + 26), angle=ang, scale=0.22)
+
+    return _encode_jpeg(canvas, quality=quality)
+
+
+def render_showdown_card(
+    table: TableState,
+    result: ShowdownResult,
+    avatars: dict[int, bytes | None] | None = None,
+    quality: int = 88,
+) -> bytes:
+    _touch_render()
+    canvas = _draw_table_base(table)
+    draw = ImageDraw.Draw(canvas)
+    avatars = avatars or {}
+    hukam_rank = table.hukam_card.rank if table.hukam_card else None
+
+    for idx, seat in enumerate(table.seats[:8]):
+        sx, sy = _SEAT_POSITIONS_8[idx]
+        is_winner = seat.user_id in result.winners
+        box_w, box_h = 220, 118
+        bx0, by0, bx1, by1 = sx - box_w // 2, sy - box_h // 2, sx + box_w // 2, sy + box_h // 2
+        outline_col = "#F59E0B" if is_winner else "#475569"
+        draw.rounded_rectangle((bx0, by0, bx1, by1), radius=16, fill=(15, 23, 42, 235), outline=outline_col, width=4 if is_winner else 2)
+
+        av = _make_circular_avatar(avatars.get(seat.user_id), seat.display_name, size=44)
+        canvas.alpha_composite(av, (bx0 + 10, by0 + 10))
+        draw.text((bx0 + 62, by0 + 12), seat.display_name[:12], fill="#F8FAFC", font=get_font(15, bold=True))
+
+        if seat.user_id in result.payouts:
+            draw.text((bx0 + 62, by0 + 32), f"+{result.payouts[seat.user_id]:,} chips", fill="#FDE68A", font=get_font(13, bold=True))
+        elif seat.status == "PACKED":
+            draw.text((bx0 + 62, by0 + 32), "PACKED", fill="#94A3B8", font=get_font(13))
+
+        # Show face-up cards for contenders
+        if seat.status != "PACKED" and len(seat.cards) == 3:
+            for ci, c in enumerate(seat.cards):
+                wild = is_wild_card(c, table.config.variation, hukam_rank)
+                sp = get_card_sprite(c, wild=wild)
+                _paste_card_with_shadow(canvas, sp, (bx0 + 54 + ci * 42, by0 + 88), angle=0, scale=0.27)
+
+    # Royal Gold Winner Banner at top
+    winner_names = ", ".join(
+        s.display_name for s in table.seats if s.user_id in result.winners
+    )
+    top_ev = next((result.hand_evals[uid].label for uid in result.winners if uid in result.hand_evals), "")
+    draw.rounded_rectangle((280, 10, 1000, 66), radius=18, fill="#78350F", outline="#FDE68A", width=3)
+    draw.text(
+        (640, 27),
+        f"WINNER: {winner_names} (+{result.total_pot:,} chips)",
+        fill="#FEF3C7",
+        font=get_font(20, bold=True),
+        anchor="mm",
+    )
+    draw.text((640, 50), f"{top_ev}  •  {result.reason}", fill="#FDE68A", font=get_font(14), anchor="mm")
+
+    return _encode_jpeg(canvas, quality=quality)
+
+
+# ---------------------------------------------------------------------------
+# 3. Private Sideshow Comparison Card (960 x 460)
+# ---------------------------------------------------------------------------
+def render_sideshow_card(
+    requester_name: str,
+    requester_cards: Sequence[Card],
+    requester_eval: EvaluatedHand,
+    target_name: str,
+    target_cards: Sequence[Card],
+    target_eval: EvaluatedHand,
+    winner_side: str,  # "requester" or "target"
+    variation: Variation = "classic",
+    hukam_card: Card | None = None,
+    quality: int = 88,
+) -> bytes:
+    _touch_render()
+    w, h = 960, 460
+    canvas = _radial_bg(w, h, (30, 27, 75), (11, 18, 32))
+    draw = ImageDraw.Draw(canvas)
+    hukam_rank = hukam_card.rank if hukam_card else None
+
+    draw.text((w // 2, 30), f"SIDESHOW DUEL ({variation.upper()})", fill="#FDE68A", font=get_font(24, bold=True), anchor="mm")
+    draw.line((w // 2, 66, w // 2, h - 30), fill="#334155", width=2)
+
+    sides = (
+        ("requester", requester_name, requester_cards, requester_eval, 240),
+        ("target", target_name, target_cards, target_eval, 720),
+    )
+    for side_key, name, cards, ev, cx in sides:
+        is_win = winner_side == side_key
+        draw.text((cx, 78), name[:18], fill="#F8FAFC", font=get_font(20, bold=True), anchor="mm")
+        for ci, c in enumerate(cards):
+            sp = get_card_sprite(c, wild=is_wild_card(c, variation, hukam_rank))
+            _paste_card_with_shadow(canvas, sp, (cx - 78 + ci * 78, 215), angle=(ci - 1) * -6, scale=0.72)
+        draw.text((cx, 345), ev.label, fill="#38BDF8" if is_win else "#94A3B8", font=get_font(16, bold=True), anchor="mm")
+
+        stamp_bg = "#10B981" if is_win else "#EF4444"
+        stamp_txt = "WON SIDESHOW" if is_win else "AUTO-PACKED"
+        draw.rounded_rectangle((cx - 115, 376, cx + 115, 418), radius=12, fill=stamp_bg)
+        draw.text((cx, 397), stamp_txt, fill="#FFFFFF", font=get_font(15, bold=True), anchor="mm")
+
+    return _encode_jpeg(canvas, quality=quality)
+
+
+# ---------------------------------------------------------------------------
+# 5. Player Career Card & Global Leaderboard
+# ---------------------------------------------------------------------------
+def _chip_rank_tier(chips: int) -> str:
+    if chips >= 1_000_000:
+        return "Royal Ace"
+    if chips >= 250_000:
+        return "Diamond"
+    if chips >= 50_000:
+        return "Gold"
+    if chips >= 15_000:
+        return "Silver"
+    return "Bronze"
+
+
+def render_player_card(
+    display_name: str,
+    username: str,
+    chips: int,
+    stats: dict[str, Any],
+    avatar_bytes: bytes | None = None,
+    quality: int = 88,
+) -> bytes:
+    _touch_render()
+    w, h = 840, 460
+    canvas = _radial_bg(w, h, (22, 33, 62), (9, 13, 24))
+    draw = ImageDraw.Draw(canvas)
+
+    draw.rounded_rectangle((24, 24, w - 24, h - 24), radius=24, fill=(15, 23, 42, 220), outline="#D4AF37", width=3)
+    av = _make_circular_avatar(avatar_bytes, display_name, size=110)
+    canvas.alpha_composite(av, (56, 56))
+
+    draw.text((190, 68), display_name[:22], fill="#F8FAFC", font=get_font(28, bold=True))
+    draw.text((190, 106), f"@{username}" if username else "Player", fill="#94A3B8", font=get_font(16))
+    tier = _chip_rank_tier(chips)
+    draw.rounded_rectangle((190, 138, 370, 170), radius=12, fill="#1E293B", outline="#D4AF37", width=1)
+    draw.text((280, 154), tier, fill="#FDE68A", font=get_font(15, bold=True), anchor="mm")
+
+    games = int(stats.get("games_played", 0))
+    wins = int(stats.get("games_won", 0))
+    win_pct = (wins / games * 100.0) if games > 0 else 0.0
+    biggest_pot = int(stats.get("biggest_pot", 0))
+    trails = int(stats.get("trails_hit", 0))
+
+    metrics = [
+        ("CHIP STACK", f"{chips:,}"),
+        ("GAMES / WINS", f"{games} / {wins} ({win_pct:.1f}%)"),
+        ("BIGGEST POT", f"{biggest_pot:,}"),
+        ("TRAILS HIT", f"{trails}"),
+    ]
+    for i, (lbl, val) in enumerate(metrics):
+        col = i % 2
+        row = i // 2
+        mx0 = 56 + col * 375
+        my0 = 210 + row * 102
+        draw.rounded_rectangle((mx0, my0, mx0 + 350, my0 + 84), radius=14, fill="#1E293B", outline="#334155", width=1)
+        draw.text((mx0 + 20, my0 + 20), lbl, fill="#94A3B8", font=get_font(13, bold=True))
+        draw.text((mx0 + 20, my0 + 48), val, fill="#F8FAFC", font=get_font(22, bold=True))
+
+    return _encode_jpeg(canvas, quality=quality)
+
+
+def render_leaderboard_card(entries: Sequence[dict[str, Any]], quality: int = 88) -> bytes:
+    _touch_render()
+    w, h = 900, 760
+    canvas = _radial_bg(w, h, (20, 32, 58), (9, 13, 24))
+    draw = ImageDraw.Draw(canvas)
+
+    draw.text((w // 2, 42), "TEEN PATTI GLOBAL LEADERBOARD", fill="#FDE68A", font=get_font(26, bold=True), anchor="mm")
+    medals = {1: "#1", 2: "#2", 3: "#3"}
+
+    for idx, row in enumerate(entries[:10], start=1):
+        y0 = 84 + (idx - 1) * 64
+        is_top3 = idx <= 3
+        draw.rounded_rectangle(
+            (40, y0, w - 40, y0 + 54),
+            radius=12,
+            fill="#1E293B" if is_top3 else "#0F172A",
+            outline="#D4AF37" if is_top3 else "#334155",
+            width=2 if is_top3 else 1,
+        )
+        rank_txt = medals.get(idx, f"#{idx}")
+        draw.text((70, y0 + 27), rank_txt, fill="#FDE68A", font=get_font(20, bold=True), anchor="mm")
+        name = str(row.get("display_name", "Player"))[:22]
+        chips = int(row.get("chips", 0))
+        wins = int(row.get("games_won", 0))
+        draw.text((115, y0 + 27), name, fill="#F8FAFC", font=get_font(18, bold=True), anchor="lm")
+        draw.text((620, y0 + 27), f"{wins} wins", fill="#94A3B8", font=get_font(15), anchor="lm")
+        draw.text((w - 60, y0 + 27), f"{chips:,} chips", fill="#FDE68A", font=get_font(18, bold=True), anchor="rm")
+
+    return _encode_jpeg(canvas, quality=quality)
+
+
+async def render_async(fn: Callable[..., bytes], *args: Any, **kwargs: Any) -> bytes:
+    """Run any Pillow render function on the bounded 2-worker ThreadPoolExecutor."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_RENDER_EXECUTOR, lambda: fn(*args, **kwargs))

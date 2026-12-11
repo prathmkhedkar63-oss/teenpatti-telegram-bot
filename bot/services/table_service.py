@@ -1,0 +1,414 @@
+"""Orchestrates live Teen Patti tables, DM hand delivery, watchdog timers, and bot AI."""
+
+from __future__ import annotations
+
+import asyncio
+import random
+import time
+from typing import Any
+
+from aiogram import Bot
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from bot.services.economy_service import economy_service
+from bot.services.media_service import media_service
+from database.json_manager import db
+from game_engine.bot_ai import TeenPattiBotAI
+from game_engine.card_renderer import (
+    render_async,
+    render_player_hand_card,
+    render_showdown_card,
+    render_sideshow_card,
+    render_table_state,
+)
+from game_engine.hand_evaluator import HandCategory
+from game_engine.table_engine import Seat, ShowdownResult, TableConfig, TableState
+
+
+class TableService:
+    """Manages active group/DM Teen Patti tables."""
+
+    def __init__(self) -> None:
+        self.tables: dict[str, TableState] = {}
+        self.chat_to_table: dict[int, str] = {}
+        self.pending_configs: dict[tuple[int, int], TableConfig] = {}
+        self._watchdogs: dict[str, asyncio.Task[Any]] = {}
+        self._lobby_timers: dict[str, asyncio.Task[Any]] = {}
+        self._ai = TeenPattiBotAI()
+
+    def get_table_by_chat(self, chat_id: int) -> TableState | None:
+        tid = self.chat_to_table.get(chat_id)
+        if not tid:
+            return None
+        return self.tables.get(tid)
+
+    def get_table(self, table_id: str) -> TableState | None:
+        return self.tables.get(table_id)
+
+    async def ensure_dm_open(self, bot: Bot, user_id: int) -> bool:
+        if user_id < 0:
+            return True
+        try:
+            await bot.send_chat_action(chat_id=user_id, action="typing")
+            return True
+        except Exception:
+            return False
+
+    def lobby_keyboard(self, table: TableState) -> InlineKeyboardMarkup:
+        tid = table.table_id
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="🪑 Join Table", callback_data=f"tp:join:{tid}"),
+                    InlineKeyboardButton(text="🚪 Leave", callback_data=f"tp:leave:{tid}"),
+                ],
+                [
+                    InlineKeyboardButton(text="▶️ Force Start", callback_data=f"tp:start:{tid}"),
+                    InlineKeyboardButton(text="❌ Cancel", callback_data=f"tp:cancel:{tid}"),
+                ],
+            ]
+        )
+
+    def gameplay_keyboard(self, table: TableState) -> InlineKeyboardMarkup | None:
+        cur = table.current_seat
+        if cur is None or table.phase != "PLAYING":
+            return None
+        tid = table.table_id
+        call_amt = table.required_call_amount(cur)
+        raise_amt = table.raise_amount(cur)
+
+        row1: list[InlineKeyboardButton] = []
+        if cur.status == "BLIND":
+            row1.append(InlineKeyboardButton(text="👁️ See Cards", callback_data=f"tp:see:{tid}"))
+            if table.can_bet_blind(cur):
+                row1.append(InlineKeyboardButton(text=f"🕶️ Blind ({call_amt:,})", callback_data=f"tp:call:{tid}"))
+                if cur.chips >= raise_amt:
+                    row1.append(InlineKeyboardButton(text=f"⬆️ Raise ({raise_amt:,})", callback_data=f"tp:raise:{tid}"))
+        else:
+            lbl = f"🔥 All-In ({cur.chips:,})" if cur.chips < call_amt else f"💰 Chaal ({call_amt:,})"
+            row1.append(InlineKeyboardButton(text=lbl, callback_data=f"tp:call:{tid}"))
+            if cur.chips >= raise_amt:
+                row1.append(InlineKeyboardButton(text=f"⬆️ Raise ({raise_amt:,})", callback_data=f"tp:raise:{tid}"))
+
+        row2: list[InlineKeyboardButton] = [
+            InlineKeyboardButton(text="🏳️ Pack", callback_data=f"tp:pack:{tid}"),
+        ]
+        can_ss, _ = table.can_request_sideshow(cur.user_id)
+        if can_ss:
+            row2.append(InlineKeyboardButton(text="🤝 Sideshow", callback_data=f"tp:sideshow:{tid}"))
+        can_sh, _ = table.can_show(cur.user_id)
+        if can_sh:
+            row2.append(InlineKeyboardButton(text="🃏 Show", callback_data=f"tp:show:{tid}"))
+
+        return InlineKeyboardMarkup(inline_keyboard=[row1, row2])
+
+    def sideshow_keyboard(self, table: TableState) -> InlineKeyboardMarkup:
+        tid = table.table_id
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="✅ Accept Sideshow", callback_data=f"tp:ss_yes:{tid}"),
+                    InlineKeyboardButton(text="❌ Decline", callback_data=f"tp:ss_no:{tid}"),
+                ]
+            ]
+        )
+
+    def lobby_text(self, table: TableState) -> str:
+        lines = [
+            f"🃏 <b>TEEN PATTI LOBBY</b>  |  Mode: <b>{table.config.variation.upper()}</b>",
+            f"🪙 Boot: <b>{table.config.boot_amount:,}</b>  •  Seed Pot: <b>+{table.config.seed_pot:,}</b>",
+            f"💰 Projected Starting Pot: <b>{table.projected_starting_pot():,}</b>",
+            f"👥 Seated ({len(table.seats)}/8):",
+        ]
+        for i, s in enumerate(table.seats, start=1):
+            tag = "🤖" if s.is_bot else "👤"
+            lines.append(f"  {i}. {tag} <b>{s.display_name}</b> ({s.chips:,} 🪙)")
+        if len(table.seats) < 2:
+            lines.append("\n<i>Waiting for at least 2 players...</i>")
+        return "\n".join(lines)
+
+    async def sync_active_db(self, table: TableState) -> None:
+        tables = await db.load("active_tables")
+        tables[table.table_id] = {
+            "table_id": table.table_id,
+            "chat_id": table.chat_id,
+            "creator_id": table.creator_id,
+            "phase": table.phase,
+            "status": "finished" if table.phase in ("FINISHED", "CANCELLED") else "active",
+            "pot": table.pot,
+            "players": len(table.seats),
+            "variation": table.config.variation,
+            "boot": table.config.boot_amount,
+        }
+        await db.save("active_tables", tables)
+
+    async def start_lobby_countdown(self, bot: Bot, table: TableState, seconds: int) -> None:
+        self._cancel_lobby_timer(table.table_id)
+
+        async def _timer() -> None:
+            try:
+                await asyncio.sleep(seconds)
+                if table.phase == "LOBBY" and len(table.seats) >= 2:
+                    await self.begin_round(bot, table)
+            except asyncio.CancelledError:
+                pass
+
+        self._lobby_timers[table.table_id] = asyncio.create_task(_timer())
+
+    def _cancel_lobby_timer(self, table_id: str) -> None:
+        task = self._lobby_timers.pop(table_id, None)
+        if task and not task.done():
+            task.cancel()
+
+    def _cancel_watchdog(self, table_id: str) -> None:
+        task = self._watchdogs.pop(table_id, None)
+        if task and not task.done():
+            task.cancel()
+
+    def _arm_watchdog(self, bot: Bot, table: TableState) -> None:
+        self._cancel_watchdog(table.table_id)
+        timeout = max(15, table.config.turn_timeout_seconds)
+
+        async def _watch() -> None:
+            try:
+                cur = table.current_seat
+                if cur is None or table.phase != "PLAYING":
+                    return
+                if timeout > 15:
+                    await asyncio.sleep(timeout - 15)
+                    if table.phase == "PLAYING" and table.current_seat == cur:
+                        await bot.send_message(
+                            table.chat_id,
+                            f"⏳ <b>15s left</b> for <b>{cur.display_name}</b>!",
+                            parse_mode="HTML",
+                        )
+                    await asyncio.sleep(15)
+                else:
+                    await asyncio.sleep(timeout)
+
+                if table.phase == "PLAYING" and table.current_seat == cur:
+                    res = table.pack(cur.user_id, timed_out=True)
+                    await self.handle_post_action(bot, table, res)
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+
+        self._watchdogs[table.table_id] = asyncio.create_task(_watch())
+
+    async def _collect_avatars(self, bot: Bot, table: TableState) -> dict[int, bytes | None]:
+        avatars: dict[int, bytes | None] = {}
+        for s in table.seats:
+            avatars[s.user_id] = await media_service.get_avatar_bytes(bot, s.user_id)
+        return avatars
+
+    async def begin_round(self, bot: Bot, table: TableState) -> None:
+        self._cancel_lobby_timer(table.table_id)
+        # Refresh chips from wallets before deducting boot
+        for s in table.seats:
+            if not s.is_bot:
+                s.chips = await economy_service.get_chips(s.user_id)
+
+        table.start_round()
+        # Deduct boot/seed from persistent wallets
+        for s in table.seats:
+            if not s.is_bot:
+                await economy_service.set_chips(s.user_id, s.chips)
+
+        await self.sync_active_db(table)
+        await self.publish_table_state(bot, table)
+        await self._maybe_run_bot_turn(bot, table)
+
+    async def publish_table_state(self, bot: Bot, table: TableState) -> None:
+        settings = await db.get_settings()
+        quality = int(settings.get("card_render_quality", 88))
+        avatars = await self._collect_avatars(bot, table)
+        img_bytes = await render_async(render_table_state, table, avatars, quality)
+
+        cur = table.current_seat
+        turn_line = f"⏳ Turn: <b>{cur.display_name}</b>" if cur else ""
+        caption = (
+            f"🃏 <b>Teen Patti ({table.config.variation.upper()})</b>  •  Pot: <b>{table.pot:,}</b>\n"
+            f"{table.last_action_text}\n{turn_line}"
+        )
+        kb = self.sideshow_keyboard(table) if table.phase == "SIDESHOW" else self.gameplay_keyboard(table)
+        await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=kb, filename="table.jpg")
+
+        if table.phase == "PLAYING" and cur and not cur.is_bot:
+            self._arm_watchdog(bot, table)
+        else:
+            self._cancel_watchdog(table.table_id)
+
+    async def send_dm_hand(self, bot: Bot, table: TableState, seat: Seat) -> bool:
+        if seat.is_bot:
+            return True
+        settings = await db.get_settings()
+        quality = int(settings.get("card_render_quality", 88))
+        chaal = table.required_call_amount(seat)
+        img_bytes = await render_async(
+            render_player_hand_card,
+            seat.cards,
+            table.config.variation,
+            table.pot,
+            chaal,
+            table.hukam_card,
+            seat.display_name,
+            quality,
+        )
+        cards_txt = "  ".join(c.display for c in seat.cards)
+        caption = (
+            f"🔐 <b>Your Secret Hand</b> ({table.config.variation.upper()})\n"
+            f"Cards: <b>{cards_txt}</b>\n"
+            f"Pot: <b>{table.pot:,}</b>  •  Chaal: <b>{chaal:,}</b>"
+        )
+        msg = await media_service.send_scene(bot, seat.user_id, img_bytes, caption, filename="hand.jpg")
+        return msg is not None
+
+    async def send_sideshow_duel_dms(self, bot: Bot, table: TableState, res: dict[str, Any]) -> None:
+        if not res.get("sideshow_accepted"):
+            return
+        req = table.get_seat(res["requester_id"])
+        tgt = table.get_seat(res["target_id"])
+        if not req or not tgt:
+            return
+        winner_side = "target" if res["loser_id"] == req.user_id else "requester"
+        settings = await db.get_settings()
+        quality = int(settings.get("card_render_quality", 88))
+        img_bytes = await render_async(
+            render_sideshow_card,
+            req.display_name,
+            req.cards,
+            res["eval_requester"],
+            tgt.display_name,
+            tgt.cards,
+            res["eval_target"],
+            winner_side,
+            table.config.variation,
+            table.hukam_card,
+            quality,
+        )
+        caption = f"⚔️ <b>Sideshow Result</b>\n{table.last_action_text}"
+        for seat in (req, tgt):
+            if not seat.is_bot:
+                await media_service.send_scene(bot, seat.user_id, img_bytes, caption, filename="sideshow.jpg")
+
+    async def handle_post_action(self, bot: Bot, table: TableState, res: dict[str, Any]) -> None:
+        # Sync human wallets for any bets placed
+        for s in table.seats:
+            if not s.is_bot:
+                await economy_service.set_chips(s.user_id, s.chips)
+
+        if res.get("finished") and res.get("showdown"):
+            await self._finalize_showdown(bot, table, res["showdown"])
+            return
+
+        await self.publish_table_state(bot, table)
+        await self._maybe_run_bot_turn(bot, table)
+
+    async def _finalize_showdown(self, bot: Bot, table: TableState, result: ShowdownResult) -> None:
+        self._cancel_watchdog(table.table_id)
+        settings = await db.get_settings()
+        quality = int(settings.get("card_render_quality", 88))
+        avatars = await self._collect_avatars(bot, table)
+        img_bytes = await render_async(render_showdown_card, table, result, avatars, quality)
+
+        # Persist wallet payouts & career stats
+        for s in table.seats:
+            if s.is_bot:
+                continue
+            await economy_service.set_chips(s.user_id, s.chips)
+            won = s.user_id in result.winners
+            payout = result.payouts.get(s.user_id, 0)
+            net = payout - s.total_bet
+            ev = result.hand_evals.get(s.user_id)
+            hit_trail = bool(ev and ev.category == HandCategory.TRAIL)
+            await economy_service.record_round_result(
+                s.user_id,
+                won=won,
+                pot=result.total_pot,
+                net_delta=net,
+                hit_trail=hit_trail,
+                variation=table.config.variation,
+            )
+
+        winners_str = ", ".join(s.display_name for s in table.seats if s.user_id in result.winners)
+        caption = (
+            f"🏆 <b>SHOWDOWN WINNER: {winners_str}</b>\n"
+            f"💰 Pot Won: <b>{result.total_pot:,} 🪙</b>  •  <i>{result.reason}</i>"
+        )
+        await media_service.send_scene(bot, table.chat_id, img_bytes, caption, filename="showdown.jpg")
+        await self.cleanup_table(table.table_id)
+
+    async def _maybe_run_bot_turn(self, bot: Bot, table: TableState) -> None:
+        while table.phase in ("PLAYING", "SIDESHOW"):
+            if table.phase == "SIDESHOW" and table.pending_sideshow is not None:
+                target = table.get_seat(table.pending_sideshow.target_id)
+                if target is None or not target.is_bot:
+                    return
+                await asyncio.sleep(random.uniform(0.8, 1.4))
+                accept = self._ai.decide_sideshow_response(table, target)
+                res = table.respond_sideshow(target.user_id, accept=accept)
+                await self.send_sideshow_duel_dms(bot, table, res)
+                if res.get("finished") and res.get("showdown"):
+                    await self._finalize_showdown(bot, table, res["showdown"])
+                    return
+                await self.publish_table_state(bot, table)
+                continue
+
+            cur = table.current_seat
+            if cur is None or not cur.is_bot:
+                return
+
+            await asyncio.sleep(random.uniform(0.8, 1.5))
+            action, kwargs = self._ai.decide_action(table, cur)
+            if action == "see":
+                table.see_cards(cur.user_id)
+                await self.publish_table_state(bot, table)
+                continue
+            elif action == "blind" or action == "chaal":
+                res = table.bet(cur.user_id, is_raise=kwargs.get("is_raise", False))
+            elif action == "pack":
+                res = table.pack(cur.user_id)
+            elif action == "show":
+                res = table.request_show(cur.user_id)
+            elif action == "sideshow":
+                table.request_sideshow(cur.user_id)
+                await self.publish_table_state(bot, table)
+                continue
+            else:
+                res = table.pack(cur.user_id)
+
+            for s in table.seats:
+                if not s.is_bot:
+                    await economy_service.set_chips(s.user_id, s.chips)
+            if res.get("finished") and res.get("showdown"):
+                await self._finalize_showdown(bot, table, res["showdown"])
+                return
+            await self.publish_table_state(bot, table)
+
+    async def cancel_and_refund(self, table_id: str) -> bool:
+        table = self.tables.get(table_id)
+        if not table:
+            return False
+        self._cancel_lobby_timer(table_id)
+        self._cancel_watchdog(table_id)
+        if table.phase in ("PLAYING", "SIDESHOW"):
+            for s in table.seats:
+                if not s.is_bot:
+                    await economy_service.add_chips(s.user_id, s.total_bet)
+        table.phase = "CANCELLED"
+        await self.cleanup_table(table_id)
+        return True
+
+    async def cleanup_table(self, table_id: str) -> None:
+        self._cancel_lobby_timer(table_id)
+        self._cancel_watchdog(table_id)
+        table = self.tables.pop(table_id, None)
+        if table:
+            if self.chat_to_table.get(table.chat_id) == table_id:
+                self.chat_to_table.pop(table.chat_id, None)
+            await self.sync_active_db(table)
+            await db.clear_finished_tables()
+
+
+table_service = TableService()

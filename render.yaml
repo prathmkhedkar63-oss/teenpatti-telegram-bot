@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: teenpatti-telegram-bot
+    runtime: docker
+    plan: free
+    envVars:
+      - key: PYTHONOPTIMIZE
+        value: "2"
+      - key: USE_WEBHOOK
+        value: "auto"
+      - key: API_ENABLED
+        value: "false"
+      - key: RAM_SOFT_WATERMARK_MB
+        value: "210"
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_IDS
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
