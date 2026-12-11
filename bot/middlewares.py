@@ -96,10 +96,11 @@ class AuthMiddleware(BaseMiddleware):
 
 
 class RateLimitMiddleware(BaseMiddleware):
-    """Anti-spam rate limiter with 0ms delay on gameplay callbacks."""
+    """Anti-spam rate limiter with turn-action debounce on gameplay callbacks."""
 
     def __init__(self) -> None:
         self._last_msg: dict[int, float] = {}
+        self._last_tp_click: dict[int, float] = {}
         self._recent_hits: dict[int, deque[float]] = defaultdict(lambda: deque(maxlen=12))
 
     def prune(self, max_age: float = 120.0) -> int:
@@ -108,7 +109,10 @@ class RateLimitMiddleware(BaseMiddleware):
         for uid in stale:
             self._last_msg.pop(uid, None)
             self._recent_hits.pop(uid, None)
-        return len(stale)
+        stale_tp = [uid for uid, ts in self._last_tp_click.items() if now - ts > max_age]
+        for uid in stale_tp:
+            self._last_tp_click.pop(uid, None)
+        return len(stale) + len(stale_tp)
 
     async def __call__(
         self,
@@ -116,8 +120,15 @@ class RateLimitMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        # 0ms delay on Teen Patti gameplay buttons
+        # Turn spam control: 0.6s double-tap debounce on Teen Patti gameplay buttons
         if isinstance(event, CallbackQuery) and event.data and event.data.startswith("tp:"):
+            if event.from_user:
+                now_tp = time.monotonic()
+                uid_tp = event.from_user.id
+                if (now_tp - self._last_tp_click.get(uid_tp, 0.0)) < 0.6:
+                    await event.answer("⏳ Easy! Processing your previous tap...", show_alert=False)
+                    return None
+                self._last_tp_click[uid_tp] = now_tp
             return await handler(event, data)
 
         if data.get("is_admin"):

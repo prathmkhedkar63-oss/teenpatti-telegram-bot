@@ -57,6 +57,10 @@ class EconomyService:
                 "biggest_pot": 0,
                 "trails_hit": 0,
                 "net_profit": 0,
+                "win_streak": 0,
+                "best_win_streak": 0,
+                "tournaments_won": 0,
+                "achievements": [],
                 "history": [],
             }
 
@@ -113,11 +117,27 @@ class EconomyService:
             hrs, m_rem = divmod(rem // 60, 60)
             return False, 0, chips, f"⏳ Daily bonus already claimed! Next in {hrs}h {m_rem}m."
 
-        bonus = int(settings.get("daily_bonus_chips", 2500))
+        base_bonus = int(settings.get("daily_bonus_chips", 2500))
+        prev_streak = int(user.get("daily_streak", 0))
+        streak = (prev_streak + 1) if (0 < elapsed <= 172800) else 1
+        streak = min(7, streak)
+        bonus = int(base_bonus * (1.0 + 0.10 * (streak - 1)))
+
         user["last_daily"] = now
+        user["daily_streak"] = streak
         await db.save("users", users)
         new_bal = await self.add_chips(user_id, bonus)
-        return True, bonus, new_bal, f"🎁 Daily bonus claimed! +{bonus:,} chips."
+
+        if streak >= 7:
+            stats_all = await db.load("statistics")
+            st = stats_all.setdefault(uid, {})
+            ach = set(st.get("achievements", []))
+            if "7-Day Streak" not in ach:
+                ach.add("7-Day Streak")
+                st["achievements"] = sorted(ach)
+                await db.save("statistics", stats_all)
+
+        return True, bonus, new_bal, f"🎁 Day {streak} Daily Bonus! +{bonus:,} chips."
 
     async def transfer_chips(self, sender_id: int, recipient_id: int, amount: int) -> tuple[bool, str]:
         if amount <= 0:
@@ -154,6 +174,21 @@ class EconomyService:
         if hit_trail:
             st["trails_hit"] = int(st.get("trails_hit", 0)) + 1
         st["net_profit"] = int(st.get("net_profit", 0)) + net_delta
+        if won:
+            ws = int(st.get("win_streak", 0)) + 1
+            st["win_streak"] = ws
+            st["best_win_streak"] = max(int(st.get("best_win_streak", 0)), ws)
+        else:
+            st["win_streak"] = 0
+
+        ach = set(st.get("achievements", []))
+        if hit_trail:
+            ach.add("First Trail")
+        if won and pot >= 50000:
+            ach.add("50k Pot Winner")
+        if int(st.get("win_streak", 0)) >= 3:
+            ach.add("Hot Streak (3W)")
+        st["achievements"] = sorted(ach)
         hist: list[dict[str, Any]] = st.setdefault("history", [])
         hist.append(
             {

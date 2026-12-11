@@ -11,8 +11,9 @@ from game_engine.table_engine import Seat, TableState
 class TeenPattiBotAI:
     """Evaluates hand strength, pot odds, blind/seen state, and decides actions."""
 
-    def __init__(self, rng: random.Random | None = None) -> None:
+    def __init__(self, rng: random.Random | None = None, personality: str = "balanced") -> None:
         self._rng = rng or random.Random()
+        self.personality = personality  # balanced | aggressive | tight | bluffer
 
     def hand_strength_score(self, table: TableState, seat: Seat) -> float:
         """Return normalized 0.0..1.0 hand strength in the table's variation."""
@@ -62,16 +63,21 @@ class TeenPattiBotAI:
             if can_ss and 0.42 <= strength <= 0.78 and self._rng.random() < 0.25:
                 return ("sideshow", {})
 
+        # Personality-tuned thresholds
+        bluff_rate = {"aggressive": 0.16, "bluffer": 0.25, "tight": 0.04}.get(self.personality, 0.10)
+        fold_floor = {"aggressive": 0.18, "bluffer": 0.20, "tight": 0.34}.get(self.personality, 0.24)
+        raise_floor = {"aggressive": 0.62, "bluffer": 0.68, "tight": 0.82}.get(self.personality, 0.75)
+
         # Occasional bluff
-        bluff = self._rng.random() < 0.10
-        if strength < 0.24 and not bluff and call_cost > table.config.boot_amount * 2:
+        bluff = self._rng.random() < bluff_rate
+        if strength < fold_floor and not bluff and call_cost > table.config.boot_amount * 2:
             return ("pack", {})
         if strength < pot_odds * 1.15 and not bluff and seat.chips > call_cost:
             return ("pack", {})
 
         # Raise on strong hands
         raise_cost = table.raise_amount(seat)
-        if strength >= 0.75 and seat.chips >= raise_cost and self._rng.random() < 0.50:
+        if strength >= raise_floor and seat.chips >= raise_cost and self._rng.random() < 0.55:
             return ("chaal", {"is_raise": True})
 
         return ("chaal", {"is_raise": False})

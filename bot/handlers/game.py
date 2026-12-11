@@ -277,7 +277,16 @@ async def handle_custom_cfg_input(message: Message) -> None:
     await message.answer(_config_text(cfg), parse_mode="HTML", reply_markup=kb)
 
 
-async def _start_bot_match(bot: Bot, chat_id: int, user_id: int, username: str, display_name: str, boot: int | None, var: str | None) -> None:
+async def _start_bot_match(
+    bot: Bot,
+    chat_id: int,
+    user_id: int,
+    username: str,
+    display_name: str,
+    boot: int | None,
+    var: str | None,
+    bot_count: int = 1,
+) -> None:
     settings = await db.get_settings()
     if not settings.get("bot_ai_enabled", True):
         await bot.send_message(chat_id, "🤖 Smart Bot AI is currently disabled.")
@@ -304,8 +313,16 @@ async def _start_bot_match(bot: Bot, chat_id: int, user_id: int, username: str, 
         await bot.send_message(chat_id, f"❌ {e}")
         return
 
+    bot_profiles = [
+        (-101, "AriaBot", "Aria"),
+        (-102, "VikramBot", "Vikram"),
+        (-103, "ZaraBot", "Zara"),
+        (-104, "KabirBot", "Kabir"),
+    ]
     bot_stack = max(chips, cfg.boot_amount * 50)
-    table.join_seat(-101, "DealerBot", "Aria 🤖", bot_stack, is_bot=True)
+    for b_id, b_uname, b_name in bot_profiles[: max(1, min(4, bot_count))]:
+        table.join_seat(b_id, b_uname, b_name, bot_stack, is_bot=True)
+
     table_service.tables[table.table_id] = table
     table_service.chat_to_table[chat_id] = table.table_id
     await table_service.begin_round(bot, table)
@@ -318,9 +335,16 @@ async def cmd_play_bot(message: Message, bot: Bot) -> None:
     parts = (message.text or "").split()[1:]
     boot_arg: int | None = None
     var_arg: str | None = None
+    bot_count = 1
     for p in parts:
         if p.isdigit():
-            boot_arg = int(p)
+            val = int(p)
+            if 1 <= val <= 4 and boot_arg is None and len(parts) >= 2:
+                bot_count = val
+            elif 2 <= val <= 4 and len(parts) == 1:
+                bot_count = val
+            else:
+                boot_arg = val
         elif p.lower() in VARIATIONS:
             var_arg = p.lower()
     await _start_bot_match(
@@ -331,7 +355,50 @@ async def cmd_play_bot(message: Message, bot: Bot) -> None:
         message.from_user.full_name,
         boot_arg,
         var_arg,
+        bot_count=bot_count,
     )
+
+
+@router.message(Command("tournament"))
+async def cmd_tournament(message: Message, bot: Bot) -> None:
+    if not message.from_user:
+        return
+    settings = await db.get_settings()
+    if not settings.get("tables_enabled", True):
+        await message.answer("🚫 Tables are currently disabled.")
+        return
+    if table_service.get_table_by_chat(message.chat.id) is not None:
+        await message.answer("⚠️ A table is already running in this chat. Use /cancel first.")
+        return
+    u = message.from_user
+    await economy_service.ensure_user(u.id, username=u.username or "", display_name=u.full_name)
+    if not await table_service.ensure_dm_open(bot, u.id):
+        me = await bot.get_me()
+        await message.answer(
+            f"🔒 <a href='https://t.me/{me.username}?start=dm'>Open Bot DM</a> first to join a Tournament!",
+            parse_mode="HTML",
+        )
+        return
+
+    parts = (message.text or "").split()[1:]
+    buy_in = int(parts[0]) if (parts and parts[0].isdigit()) else 500
+    cfg = await _build_default_config(boot_override=buy_in, var_override="classic")
+    cfg.seed_pot = buy_in * 2
+    tournaments = await db.load("tournaments")
+    t_id = f"sng_{message.chat.id}_{int(message.date.timestamp())}"
+    tournaments[t_id] = {
+        "chat_id": message.chat.id,
+        "host_id": u.id,
+        "buy_in": buy_in,
+        "status": "open",
+    }
+    await db.save("tournaments", tournaments)
+    await message.answer(
+        f"🏆 <b>SIT-N-GO TOURNAMENT LOBBY</b>\n"
+        f"• Buy-in Boot: <b>{buy_in:,}</b> 🪙  •  Host Bonus Seed: <b>+{cfg.seed_pot:,}</b> 🪙",
+        parse_mode="HTML",
+    )
+    await _open_lobby_message(bot, message.chat.id, u.id, u.username or "", u.full_name, cfg)
 
 
 @router.callback_query(F.data == "quick:play_bot")
@@ -385,14 +452,37 @@ async def cb_gameplay(call: CallbackQuery, bot: Bot, is_admin: bool = False) -> 
         return
 
     action, tid = parts[1], parts[2]
+    uid = call.from_user.id
+    uname = call.from_user.username or ""
+    dname = call.from_user.full_name
+
+    if action == "rebet" and len(parts) >= 4:
+        boot_v = int(parts[2])
+        var_v = parts[3]
+        await call.answer("Opening new lobby!")
+        cfg = await _build_default_config(boot_override=boot_v, var_override=var_v)
+        await _open_lobby_message(bot, call.message.chat.id, uid, uname, dname, cfg)
+        return
+
     table = table_service.get_table(tid)
     if table is None:
         await call.answer("⚠️ This table has already finished.", show_alert=True)
         return
 
-    uid = call.from_user.id
-    uname = call.from_user.username or ""
-    dname = call.from_user.full_name
+    async with table_service.get_lock(tid):
+        await _handle_locked_table_action(call, bot, table, action, uid, uname, dname, is_admin)
+
+
+async def _handle_locked_table_action(
+    call: CallbackQuery,
+    bot: Bot,
+    table: TableState,
+    action: str,
+    uid: int,
+    uname: str,
+    dname: str,
+    is_admin: bool,
+) -> None:
 
     # Lobby actions
     if action == "join":

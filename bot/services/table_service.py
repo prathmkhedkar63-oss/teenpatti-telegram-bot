@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import random
 import time
 from typing import Any
@@ -35,7 +36,18 @@ class TableService:
         self._watchdogs: dict[str, asyncio.Task[Any]] = {}
         self._lobby_timers: dict[str, asyncio.Task[Any]] = {}
         self._lobby_deadlines: dict[str, float] = {}
-        self._ai = TeenPattiBotAI()
+        self._table_locks: dict[str, asyncio.Lock] = {}
+        self._last_table_msg: dict[str, int] = {}
+        self._bot_ais: dict[int, TeenPattiBotAI] = {
+            -101: TeenPattiBotAI(personality="balanced"),
+            -102: TeenPattiBotAI(personality="aggressive"),
+            -103: TeenPattiBotAI(personality="tight"),
+            -104: TeenPattiBotAI(personality="bluffer"),
+        }
+        self._ai = self._bot_ais[-101]
+
+    def get_lock(self, table_id: str) -> asyncio.Lock:
+        return self._table_locks.setdefault(table_id, asyncio.Lock())
 
     def get_table_by_chat(self, chat_id: int) -> TableState | None:
         tid = self.chat_to_table.get(chat_id)
@@ -261,7 +273,13 @@ class TableService:
             f"{table.last_action_text}\n{turn_line}"
         )
         kb = self.sideshow_keyboard(table) if table.phase == "SIDESHOW" else self.gameplay_keyboard(table)
-        await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=kb, filename="table.jpg")
+        prev_msg_id = self._last_table_msg.get(table.table_id)
+        sent = await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=kb, filename="table.jpg")
+        if sent is not None:
+            self._last_table_msg[table.table_id] = sent.message_id
+            if prev_msg_id and settings.get("auto_delete_old_tables", True):
+                with contextlib.suppress(Exception):
+                    await bot.delete_message(chat_id=table.chat_id, message_id=prev_msg_id)
 
         if table.phase == "PLAYING" and cur and not cur.is_bot:
             self._arm_watchdog(bot, table)
@@ -382,7 +400,21 @@ class TableService:
             f"💰 Pot Won: <b>{result.total_pot:,} 🪙</b>  •  <i>{result.reason}</i>\n\n"
             + "\n".join(hand_lines)
         )
-        await media_service.send_scene(bot, table.chat_id, img_bytes, caption, filename="showdown.jpg")
+        prev_msg_id = self._last_table_msg.get(table.table_id)
+        rebet_kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=f"🔄 Play Again ({table.config.boot_amount:,} {table.config.variation.upper()})",
+                        callback_data=f"tp:rebet:{table.config.boot_amount}:{table.config.variation}",
+                    )
+                ]
+            ]
+        )
+        await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=rebet_kb, filename="showdown.jpg")
+        if prev_msg_id and settings.get("auto_delete_old_tables", True):
+            with contextlib.suppress(Exception):
+                await bot.delete_message(chat_id=table.chat_id, message_id=prev_msg_id)
         await self.cleanup_table(table.table_id)
 
     async def _maybe_run_bot_turn(self, bot: Bot, table: TableState) -> None:
@@ -394,7 +426,8 @@ class TableService:
                 await asyncio.sleep(random.uniform(0.8, 1.4))
                 if table.phase != "SIDESHOW" or table.pending_sideshow is None or table.table_id not in self.tables:
                     return
-                accept = self._ai.decide_sideshow_response(table, target)
+                ai = self._bot_ais.get(target.user_id, self._ai)
+                accept = ai.decide_sideshow_response(table, target)
                 res = table.respond_sideshow(target.user_id, accept=accept)
                 await self.send_sideshow_duel_dms(bot, table, res)
                 if res.get("finished") and res.get("showdown"):
@@ -410,7 +443,8 @@ class TableService:
             await asyncio.sleep(random.uniform(0.8, 1.5))
             if table.phase != "PLAYING" or table.current_seat != cur or table.table_id not in self.tables:
                 return
-            action, kwargs = self._ai.decide_action(table, cur)
+            ai = self._bot_ais.get(cur.user_id, self._ai)
+            action, kwargs = ai.decide_action(table, cur)
             if action == "see":
                 table.see_cards(cur.user_id)
                 await self.publish_table_state(bot, table)
@@ -453,6 +487,8 @@ class TableService:
     async def cleanup_table(self, table_id: str) -> None:
         self._cancel_lobby_timer(table_id)
         self._cancel_watchdog(table_id)
+        self._table_locks.pop(table_id, None)
+        self._last_table_msg.pop(table_id, None)
         table = self.tables.pop(table_id, None)
         if table:
             if self.chat_to_table.get(table.chat_id) == table_id:

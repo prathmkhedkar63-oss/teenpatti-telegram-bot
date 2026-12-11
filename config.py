@@ -31,6 +31,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allow_blind_show": False,
     "allow_custom_boot": True,
     "allow_seed_pot": True,
+    "auto_delete_old_tables": True,
     # Table Rules
     "default_boot": 100,
     "min_boot": 10,

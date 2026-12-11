@@ -37,6 +37,7 @@ SETTINGS_TABS: dict[str, list[str]] = {
         "allow_blind_show",
         "allow_custom_boot",
         "allow_seed_pot",
+        "auto_delete_old_tables",
     ],
     "rules": [
         "default_boot",

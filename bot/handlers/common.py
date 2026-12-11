@@ -239,7 +239,12 @@ async def cmd_leaderboard(message: Message, bot: Bot) -> None:
         return
     settings = await db.get_settings()
     quality = int(settings.get("card_render_quality", 88))
-    img_bytes = await render_async(render_leaderboard_card, top, quality)
+    avatars = {}
+    for r in top[:3]:
+        uid = int(r.get("user_id", 0))
+        if uid > 0:
+            avatars[uid] = await media_service.get_avatar_bytes(bot, uid)
+    img_bytes = await render_async(render_leaderboard_card, top, quality, avatars)
     lines = ["🏆 <b>Top Players</b>"]
     for i, r in enumerate(top[:10], start=1):
         lines.append(f"{i}. <b>{r['display_name']}</b> — {r['chips']:,} 🪙 ({r['games_won']} wins)")

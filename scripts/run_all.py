@@ -14,7 +14,7 @@ import orjson
 import psutil
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, Update
+from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, BufferedInputFile, Update
 from aiohttp import web
 
 from bot.handlers import get_main_router
@@ -89,9 +89,10 @@ def build_web_app(
     return app
 
 
-async def memory_cleanup_worker(rate_limiter: RateLimitMiddleware) -> None:
-    """Background worker that evicts cold caches and triggers gc.collect() above watermark."""
+async def memory_cleanup_worker(rate_limiter: RateLimitMiddleware, bot: Bot | None = None) -> None:
+    """Background worker that evicts cold caches, runs GC, and sends scheduled backups."""
     proc = psutil.Process()
+    last_backup_ts = time.monotonic()
     while True:
         try:
             await asyncio.sleep(30)
@@ -104,6 +105,18 @@ async def memory_cleanup_worker(rate_limiter: RateLimitMiddleware) -> None:
             rate_limiter.prune(max_age=120.0)
             clear_idle_render_caches(max_idle_seconds=45.0)
             await db.clear_finished_tables()
+
+            # Scheduled snapshot + Owner DM .json backup
+            interval_s = max(5, int(settings.get("backup_interval_minutes", 60))) * 60
+            if bot is not None and (time.monotonic() - last_backup_ts) >= interval_s:
+                last_backup_ts = time.monotonic()
+                await db.create_backup(max_copies=int(settings.get("max_backup_copies", 5)))
+                if config.owner_ids:
+                    raw = await db.export_all_json()
+                    doc = BufferedInputFile(raw, filename=f"teenpatti_auto_backup_{int(time.time())}.json")
+                    for oid in config.owner_ids:
+                        with contextlib.suppress(Exception):
+                            await bot.send_document(oid, doc, caption="📦 Scheduled Teen Patti DB Backup")
 
             if rss_mb >= watermark_mb or len(table_service.tables) == 0:
                 gc.collect()
@@ -118,7 +131,8 @@ async def register_bot_commands(bot: Bot) -> None:
     public_cmds = [
         BotCommand(command="start", description="Register & open Teen Patti hub"),
         BotCommand(command="teenpatti", description="Host a live Teen Patti table"),
-        BotCommand(command="play_bot", description="Play vs Smart Bot AI"),
+        BotCommand(command="play_bot", description="Play vs Smart Bot AI (1-4 bots)"),
+        BotCommand(command="tournament", description="Host a Sit-n-Go Tournament"),
         BotCommand(command="cancel", description="Cancel active table & refund pot"),
         BotCommand(command="daily", description="Claim 24h bonus or rescue chips"),
         BotCommand(command="wallet", description="Check chip balance"),
@@ -169,7 +183,7 @@ async def main() -> None:
     await site.start()
     logger.info("HTTP /health server listening on port %s", config.port)
 
-    cleanup_task = asyncio.create_task(memory_cleanup_worker(rate_mw))
+    cleanup_task = asyncio.create_task(memory_cleanup_worker(rate_mw, bot=bot))
 
     try:
         if config.should_use_webhook:

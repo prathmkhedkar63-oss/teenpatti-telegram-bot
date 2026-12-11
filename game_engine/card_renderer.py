@@ -693,7 +693,7 @@ def render_player_card(
     quality: int = 88,
 ) -> bytes:
     _touch_render()
-    w, h = 840, 460
+    w, h = 840, 560
     canvas = _radial_bg(w, h, (22, 33, 62), (9, 13, 24))
     draw = ImageDraw.Draw(canvas)
 
@@ -713,27 +713,41 @@ def render_player_card(
     win_pct = (wins / games * 100.0) if games > 0 else 0.0
     biggest_pot = int(stats.get("biggest_pot", 0))
     trails = int(stats.get("trails_hit", 0))
+    best_streak = int(stats.get("best_win_streak", 0))
+    net_profit = int(stats.get("net_profit", 0))
+    sign = "+" if net_profit >= 0 else ""
 
     metrics = [
         ("CHIP STACK", f"{chips:,}"),
         ("GAMES / WINS", f"{games} / {wins} ({win_pct:.1f}%)"),
         ("BIGGEST POT", f"{biggest_pot:,}"),
-        ("TRAILS HIT", f"{trails}"),
+        ("TRAILS / BEST STREAK", f"{trails}  •  {best_streak}W"),
+        ("NET PROFIT", f"{sign}{net_profit:,}"),
+        ("TOURNAMENTS WON", f"{int(stats.get('tournaments_won', 0))}"),
     ]
     for i, (lbl, val) in enumerate(metrics):
         col = i % 2
         row = i // 2
         mx0 = 56 + col * 375
-        my0 = 210 + row * 102
-        draw.rounded_rectangle((mx0, my0, mx0 + 350, my0 + 84), radius=14, fill="#1E293B", outline="#334155", width=1)
-        draw.text((mx0 + 20, my0 + 20), lbl, fill="#94A3B8", font=get_font(13, bold=True))
-        draw.text((mx0 + 20, my0 + 48), val, fill="#F8FAFC", font=get_font(22, bold=True))
+        my0 = 200 + row * 94
+        draw.rounded_rectangle((mx0, my0, mx0 + 350, my0 + 80), radius=14, fill="#1E293B", outline="#334155", width=1)
+        draw.text((mx0 + 20, my0 + 18), lbl, fill="#94A3B8", font=get_font(13, bold=True))
+        draw.text((mx0 + 20, my0 + 46), val, fill="#F8FAFC", font=get_font(21, bold=True))
+
+    ach = list(stats.get("achievements", []))
+    ach_txt = "  •  ".join(ach[:4]) if ach else "No badges unlocked yet"
+    draw.text((56, 496), f"BADGES: {ach_txt}", fill="#FDE68A", font=get_font(15, bold=True))
 
     return _encode_jpeg(canvas, quality=quality)
 
 
-def render_leaderboard_card(entries: Sequence[dict[str, Any]], quality: int = 88) -> bytes:
+def render_leaderboard_card(
+    entries: Sequence[dict[str, Any]],
+    quality: int = 88,
+    avatars: dict[int, bytes | None] | None = None,
+) -> bytes:
     _touch_render()
+    avatars = avatars or {}
     w, h = 960, 920
     canvas = _radial_bg(w, h, (26, 40, 74), (7, 11, 20))
     draw = ImageDraw.Draw(canvas)
@@ -795,8 +809,9 @@ def render_leaderboard_card(entries: Sequence[dict[str, Any]], quality: int = 88
             str(row.get("username", "")),
             int(row.get("user_id", 0)),
         )
+        uid = int(row.get("user_id", 0))
         av_y = py0 + (44 if idx == 0 else 26)
-        av = _make_circular_avatar(None, clean, size=58)
+        av = _make_circular_avatar(avatars.get(uid), clean, size=58)
         canvas.alpha_composite(av, (cx - 29, av_y))
         draw.ellipse((cx - 29, av_y, cx + 29, av_y + 58), outline=rim_col, width=3)
 
