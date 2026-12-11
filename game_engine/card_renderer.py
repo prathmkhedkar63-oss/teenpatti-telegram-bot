@@ -92,6 +92,33 @@ def clear_idle_render_caches(max_idle_seconds: float = 45.0) -> int:
     return cleared
 
 
+def _clean_name(display_name: str, username: str = "", user_id: int = 0) -> str:
+    """Strip unsupported emojis/symbols so TTF fonts never render tofu or blank names."""
+    cleaned = "".join(ch for ch in (display_name or "") if 32 <= ord(ch) < 0x2600).strip()
+    if not cleaned and username:
+        cleaned = f"@{username.lstrip('@')}"
+    if not cleaned:
+        cleaned = f"Player {abs(user_id) % 1000}" if user_id else "Player"
+    return cleaned
+
+
+def _fit_font(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    max_width: int,
+    start_size: int,
+    min_size: int = 14,
+    bold: bool = True,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    size = start_size
+    while size > min_size:
+        f = get_font(size, bold=bold)
+        if draw.textlength(text, font=f) <= max_width:
+            return f
+        size -= 2
+    return get_font(min_size, bold=bold)
+
+
 def _touch_render() -> None:
     global _LAST_RENDER_TS
     _LAST_RENDER_TS = time.monotonic()
@@ -508,29 +535,31 @@ def render_table_state(
         bg_col = (15, 23, 42, 242) if seat.status != "PACKED" else (15, 23, 42, 185)
         draw.rounded_rectangle((bx0, by0, bx1, by1), radius=20, fill=bg_col, outline=outline_col, width=outline_w)
 
-        av = _make_circular_avatar(avatars.get(seat.user_id), seat.display_name, size=90)
+        clean = _clean_name(seat.display_name, seat.username, seat.user_id)
+        av = _make_circular_avatar(avatars.get(seat.user_id), clean, size=90)
         canvas.alpha_composite(av, (bx0 + 14, by0 + 29))
         draw.ellipse((bx0 + 14, by0 + 29, bx0 + 104, by0 + 119), outline=outline_col, width=3)
 
-        name = seat.display_name[:10] + (" [BOT]" if seat.is_bot else "")
-        draw.text((bx0 + 116, by0 + 20), name, fill="#F8FAFC" if seat.status != "PACKED" else "#94A3B8", font=get_font(26, bold=True))
-        draw.text((bx0 + 116, by0 + 54), f"{seat.chips:,}", fill="#FDE68A", font=get_font(24, bold=True))
+        # Mini fanned face-down cards (drawn on right edge before text so name is never covered)
+        back = get_card_sprite(None)
+        for ci, ang in enumerate((12, 0, -12)):
+            _paste_card_with_shadow(canvas, back, (bx1 - 44 + ci * 12, by0 + 48), angle=ang, scale=0.28)
+
+        name = (clean[:12] + " [BOT]") if seat.is_bot else clean[:14]
+        name_font = _fit_font(draw, name, max_width=148, start_size=24, min_size=15, bold=True)
+        draw.text((bx0 + 114, by0 + 20), name, fill="#FFFFFF" if seat.status != "PACKED" else "#CBD5E1", font=name_font)
+        draw.text((bx0 + 114, by0 + 54), f"{seat.chips:,}", fill="#FDE68A", font=get_font(23, bold=True))
 
         pill_bg, pill_fg = status_colors.get(seat.status, ("#334155", "#FFFFFF"))
-        draw.rounded_rectangle((bx0 + 116, by0 + 96, bx0 + 230, by0 + 130), radius=10, fill=pill_bg)
-        draw.text((bx0 + 173, by0 + 113), seat.status, fill=pill_fg, font=get_font(18, bold=True), anchor="mm")
+        draw.rounded_rectangle((bx0 + 114, by0 + 96, bx0 + 224, by0 + 130), radius=10, fill=pill_bg)
+        draw.text((bx0 + 169, by0 + 113), seat.status, fill=pill_fg, font=get_font(17, bold=True), anchor="mm")
 
         if seat.current_round_bet > 0:
-            draw.text((bx1 - 14, by0 + 113), f"+{seat.current_round_bet:,}", fill="#6EE7B7", font=get_font(20, bold=True), anchor="rm")
+            draw.text((bx1 - 12, by0 + 113), f"+{seat.current_round_bet:,}", fill="#6EE7B7", font=get_font(19, bold=True), anchor="rm")
 
         if is_turn:
             draw.rounded_rectangle((sx - 66, by0 - 18, sx + 66, by0 + 12), radius=11, fill="#38BDF8")
             draw.text((sx, by0 - 3), "TURN", fill="#0F172A", font=get_font(18, bold=True), anchor="mm")
-
-        # Mini fanned face-down cards
-        back = get_card_sprite(None)
-        for ci, ang in enumerate((12, 0, -12)):
-            _paste_card_with_shadow(canvas, back, (bx1 - 50 + ci * 14, by0 + 48), angle=ang, scale=0.33)
 
     return _encode_jpeg(canvas, quality=quality)
 
@@ -555,9 +584,11 @@ def render_showdown_card(
         outline_col = "#F59E0B" if is_winner else "#64748B"
         draw.rounded_rectangle((bx0, by0, bx1, by1), radius=20, fill=(15, 23, 42, 242), outline=outline_col, width=5 if is_winner else 2)
 
-        av = _make_circular_avatar(avatars.get(seat.user_id), seat.display_name, size=62)
+        clean_sd = _clean_name(seat.display_name, seat.username, seat.user_id)[:14]
+        av = _make_circular_avatar(avatars.get(seat.user_id), clean_sd, size=62)
         canvas.alpha_composite(av, (bx0 + 14, by0 + 12))
-        draw.text((bx0 + 88, by0 + 14), seat.display_name[:12], fill="#F8FAFC", font=get_font(24, bold=True))
+        sd_font = _fit_font(draw, clean_sd, max_width=225, start_size=24, min_size=15, bold=True)
+        draw.text((bx0 + 88, by0 + 14), clean_sd, fill="#FFFFFF", font=sd_font)
 
         if seat.user_id in result.payouts:
             draw.text((bx0 + 88, by0 + 44), f"+{result.payouts[seat.user_id]:,} chips", fill="#FDE68A", font=get_font(20, bold=True))
