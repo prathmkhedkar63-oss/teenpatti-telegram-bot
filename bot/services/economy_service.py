@@ -179,10 +179,12 @@ class EconomyService:
             rows.append(
                 {
                     "user_id": int(uid),
+                    "username": u.get("username", ""),
                     "display_name": u.get("display_name") or u.get("username") or f"User {uid}",
                     "chips": int(bal),
                     "games_won": int(st.get("games_won", 0)),
                     "games_played": int(st.get("games_played", 0)),
+                    "biggest_pot": int(st.get("biggest_pot", 0)),
                 }
             )
         rows.sort(key=lambda r: (r["chips"], r["games_won"]), reverse=True)

@@ -734,31 +734,119 @@ def render_player_card(
 
 def render_leaderboard_card(entries: Sequence[dict[str, Any]], quality: int = 88) -> bytes:
     _touch_render()
-    w, h = 900, 760
-    canvas = _radial_bg(w, h, (20, 32, 58), (9, 13, 24))
+    w, h = 960, 920
+    canvas = _radial_bg(w, h, (26, 40, 74), (7, 11, 20))
     draw = ImageDraw.Draw(canvas)
 
-    draw.text((w // 2, 42), "TEEN PATTI GLOBAL LEADERBOARD", fill="#FDE68A", font=get_font(26, bold=True), anchor="mm")
-    medals = {1: "#1", 2: "#2", 3: "#3"}
+    # Outer luxury gold frame + inner subtle border
+    draw.rounded_rectangle((18, 18, w - 18, h - 18), radius=26, outline="#D4AF37", width=3)
+    draw.rounded_rectangle((28, 28, w - 28, h - 28), radius=20, outline="#334155", width=1)
 
-    for idx, row in enumerate(entries[:10], start=1):
-        y0 = 84 + (idx - 1) * 64
-        is_top3 = idx <= 3
-        draw.rounded_rectangle(
-            (40, y0, w - 40, y0 + 54),
-            radius=12,
-            fill="#1E293B" if is_top3 else "#0F172A",
-            outline="#D4AF37" if is_top3 else "#334155",
-            width=2 if is_top3 else 1,
+    # Decorative corner suits in header
+    _draw_suit(draw, "S", 76, 62, 26, "#D4AF37")
+    _draw_suit(draw, "H", 112, 62, 26, "#DC2626")
+    _draw_suit(draw, "D", w - 112, 62, 26, "#DC2626")
+    _draw_suit(draw, "C", w - 76, 62, 26, "#D4AF37")
+
+    # Header Banner
+    draw.text((w // 2, 54), "TEEN PATTI HALL OF FAME", fill="#FDE68A", font=get_font(32, bold=True), anchor="mm")
+    total_chips = sum(int(r.get("chips", 0)) for r in entries[:10])
+    draw.text(
+        (w // 2, 88),
+        f"TOP {min(10, len(entries))} HIGH ROLLERS  •  COMBINED STACK: {total_chips:,} CHIPS",
+        fill="#94A3B8",
+        font=get_font(14, bold=True),
+        anchor="mm",
+    )
+    draw.line((60, 110, w - 60, 110), fill="#334155", width=2)
+
+    # Top-3 Podium Cards (#2 left, #1 center elevated, #3 right)
+    podium_specs = [
+        (0, 480, 132, 270, 224, "#F59E0B", "#78350F", "#1 CHAMPION"),
+        (1, 185, 160, 248, 196, "#CBD5E1", "#334155", "#2 SILVER"),
+        (2, 775, 160, 248, 196, "#D97706", "#451A03", "#3 BRONZE"),
+    ]
+    for idx, cx, top_y, pw, ph, rim_col, badge_bg, rank_lbl in podium_specs:
+        if idx >= len(entries):
+            continue
+        row = entries[idx]
+        px0, py0, px1, py1 = cx - pw // 2, top_y, cx + pw // 2, top_y + ph
+        draw.rounded_rectangle((px0, py0, px1, py1), radius=18, fill=(15, 23, 42, 235), outline=rim_col, width=3 if idx == 0 else 2)
+
+        # Rank pill at top of podium card
+        draw.rounded_rectangle((cx - 72, py0 - 14, cx + 72, py0 + 14), radius=10, fill=rim_col)
+        draw.text((cx, py0), rank_lbl, fill="#0F172A", font=get_font(13, bold=True), anchor="mm")
+
+        # Draw vector gold crown above #1 champion
+        if idx == 0:
+            crown_pts = [
+                (cx - 18, py0 + 36),
+                (cx - 22, py0 + 20),
+                (cx - 9, py0 + 28),
+                (cx, py0 + 16),
+                (cx + 9, py0 + 28),
+                (cx + 22, py0 + 20),
+                (cx + 18, py0 + 36),
+            ]
+            draw.polygon(crown_pts, fill="#FDE68A", outline="#D4AF37")
+
+        clean = _clean_name(
+            str(row.get("display_name", "")),
+            str(row.get("username", "")),
+            int(row.get("user_id", 0)),
         )
-        rank_txt = medals.get(idx, f"#{idx}")
-        draw.text((70, y0 + 27), rank_txt, fill="#FDE68A", font=get_font(20, bold=True), anchor="mm")
-        name = _clean_name(str(row.get("display_name", "Player")))[:22]
+        av_y = py0 + (44 if idx == 0 else 26)
+        av = _make_circular_avatar(None, clean, size=58)
+        canvas.alpha_composite(av, (cx - 29, av_y))
+        draw.ellipse((cx - 29, av_y, cx + 29, av_y + 58), outline=rim_col, width=3)
+
+        name_y = av_y + 72
+        n_font = _fit_font(draw, clean[:16], max_width=pw - 24, start_size=21, min_size=14, bold=True)
+        draw.text((cx, name_y), clean[:16], fill="#FFFFFF", font=n_font, anchor="mm")
+
         chips = int(row.get("chips", 0))
         wins = int(row.get("games_won", 0))
-        draw.text((115, y0 + 27), name, fill="#F8FAFC", font=get_font(18, bold=True), anchor="lm")
-        draw.text((620, y0 + 27), f"{wins} wins", fill="#94A3B8", font=get_font(15), anchor="lm")
-        draw.text((w - 60, y0 + 27), f"{chips:,} chips", fill="#FDE68A", font=get_font(18, bold=True), anchor="rm")
+        played = int(row.get("games_played", 0))
+        wr = f" ({wins * 100 // played}%)" if played > 0 else ""
+        draw.text((cx, name_y + 28), f"{chips:,} chips", fill="#FDE68A", font=get_font(19, bold=True), anchor="mm")
+        draw.text((cx, name_y + 52), f"{wins} wins{wr}", fill="#94A3B8", font=get_font(14, bold=True), anchor="mm")
+
+    # Ranks #4..#10 Ledger Rows
+    start_y = 382
+    for idx, row in enumerate(entries[3:10], start=4):
+        y0 = start_y + (idx - 4) * 72
+        draw.rounded_rectangle(
+            (46, y0, w - 46, y0 + 60),
+            radius=14,
+            fill=(15, 23, 42, 225) if idx % 2 == 0 else (22, 33, 58, 225),
+            outline="#334155",
+            width=1,
+        )
+        # Rank pill
+        draw.rounded_rectangle((62, y0 + 13, 114, y0 + 47), radius=10, fill="#1E293B", outline="#475569", width=1)
+        draw.text((88, y0 + 30), f"#{idx}", fill="#FDE68A", font=get_font(18, bold=True), anchor="mm")
+
+        clean = _clean_name(
+            str(row.get("display_name", "")),
+            str(row.get("username", "")),
+            int(row.get("user_id", 0)),
+        )
+        n_font = _fit_font(draw, clean[:20], max_width=310, start_size=21, min_size=14, bold=True)
+        draw.text((134, y0 + 21), clean[:20], fill="#F8FAFC", font=n_font, anchor="lm")
+
+        chips = int(row.get("chips", 0))
+        tier = _chip_rank_tier(chips)
+        wins = int(row.get("games_won", 0))
+        played = int(row.get("games_played", 0))
+        wr = f" • {wins * 100 // played}% WR" if played > 0 else ""
+        draw.text((134, y0 + 44), f"{tier}  •  {wins} wins{wr}", fill="#94A3B8", font=get_font(13, bold=True), anchor="lm")
+
+        # Mini chip icon + chip stack on right
+        draw.ellipse((w - 270, y0 + 20, w - 250, y0 + 40), fill="#D97706", outline="#FDE68A", width=2)
+        draw.text((w - 66, y0 + 30), f"{chips:,}", fill="#FDE68A", font=get_font(22, bold=True), anchor="rm")
+
+    if not entries:
+        draw.text((w // 2, h // 2), "No players ranked yet.", fill="#94A3B8", font=get_font(22, bold=True), anchor="mm")
 
     return _encode_jpeg(canvas, quality=quality)
 
