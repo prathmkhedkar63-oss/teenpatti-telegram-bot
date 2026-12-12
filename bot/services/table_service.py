@@ -494,7 +494,7 @@ class TableService:
                 variation=table.config.variation,
             )
 
-        winners_str = ", ".join(s.display_name for s in table.seats if s.user_id in result.winners)
+        winners_str = ", ".join(html.escape(s.display_name) for s in table.seats if s.user_id in result.winners)
         hukam_rank = table.hukam_card.rank if table.hukam_card else None
         hand_lines: list[str] = []
         for s in table.seats:
@@ -503,11 +503,20 @@ class TableService:
             cards_str = " ".join(c.display for c in s.cards)
             ev = result.hand_evals.get(s.user_id) or evaluate_hand(s.cards, table.config.variation, hukam_rank)
             tag = "🏆" if s.user_id in result.winners else ("🏳️" if s.status == "PACKED" else "•")
-            hand_lines.append(f"{tag} <b>{s.display_name}</b>: <code>{cards_str}</code> (<i>{ev.label}</i>)")
+            hand_lines.append(f"{tag} <b>{html.escape(s.display_name)}</b>: <code>{cards_str}</code> (<i>{ev.label}</i>)")
 
+        pay_lines = ""
+        if len(result.winners) > 1:
+            by_id = {x.user_id: x for x in table.seats}
+            pay_lines = "💵 " + "  •  ".join(
+                f"{html.escape(by_id[uid].display_name)} <b>+{result.payouts.get(uid, 0):,}</b>"
+                for uid in result.winners
+                if uid in by_id
+            ) + "\n"
         caption = (
             f"🏆 <b>SHOWDOWN WINNER: {winners_str}</b>\n"
-            f"💰 Pot Won: <b>{result.total_pot:,} 🪙</b>  •  <i>{result.reason}</i>\n\n"
+            f"💰 Pot Won: <b>{result.total_pot:,} 🪙</b>  •  <i>{result.reason}</i>\n"
+            f"{pay_lines}\n"
             + "\n".join(hand_lines)
         )
         prev_msg_id = self._last_table_msg.get(table.table_id)
