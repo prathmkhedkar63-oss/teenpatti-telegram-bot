@@ -55,6 +55,7 @@ def build_web_app(
 ) -> web.Application:
     """Create lightweight aiohttp web app for /, /health, and /telegram/webhook."""
     app = web.Application()
+    _bg_updates: set[asyncio.Task[Any]] = set()
     secret = webhook_secret if webhook_secret is not None else config.webhook_secret
 
     async def handle_root(_request: web.Request) -> web.Response:
@@ -89,7 +90,18 @@ def build_web_app(
         raw = await request.read()
         data = orjson.loads(raw)
         update = Update.model_validate(data, context={"bot": bot})
-        await dp.feed_update(bot, update)
+
+        # Reply to Telegram instantly; handle the update in the background so slow
+        # handlers never make Telegram wait, retry, or queue up button taps.
+        async def _process() -> None:
+            try:
+                await dp.feed_update(bot, update)
+            except Exception:
+                logger.exception("Update handling failed")
+
+        task = asyncio.create_task(_process())
+        _bg_updates.add(task)
+        task.add_done_callback(_bg_updates.discard)
         return _orjson_response({"ok": True})
 
     app.router.add_get("/", handle_root)
