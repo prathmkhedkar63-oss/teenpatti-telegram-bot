@@ -77,6 +77,7 @@ def build_start_hub(user_name: str, chips: int, bot_username: str, is_dm: bool) 
             InlineKeyboardButton(text="📖 Rules", callback_data="rules:0"),
             InlineKeyboardButton(text="💰 Wallet", callback_data="quick:wallet"),
         ],
+        [InlineKeyboardButton(text="📚 Full Guide", callback_data="guide:menu")],
     ]
     if is_dm and bot_username:
         rows.append(
@@ -138,7 +139,8 @@ async def cmd_help(message: Message) -> None:
         "• /cancel — Cancel active table &amp; refund pot\n"
         "• /daily — Claim 24h bonus (with streak) or rescue top-up\n"
         "• /wallet, /gift @user &lt;amount&gt;\n"
-        "• /card, /profile, /stats, /history, /leaderboard, /rules",
+        "• /card, /profile, /stats, /history, /leaderboard, /rules\n"
+        "• /guide — Full gameplay guide for all modes (with buttons)",
         parse_mode="HTML",
     )
 
