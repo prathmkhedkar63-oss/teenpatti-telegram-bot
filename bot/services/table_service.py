@@ -8,6 +8,7 @@ import html
 import logging
 import random
 import time
+from collections import deque
 from typing import Any
 
 from aiogram import Bot
@@ -45,6 +46,7 @@ class TableService:
         self._pump_locks: dict[str, asyncio.Lock] = {}
         self._bg: set[asyncio.Task[Any]] = set()
         self._last_table_msg: dict[str, int] = {}
+        self._table_msgs: dict[str, deque[int]] = {}
         self._bot_ais: dict[int, TeenPattiBotAI] = {
             -101: TeenPattiBotAI(personality="balanced"),
             -102: TeenPattiBotAI(personality="aggressive"),
@@ -349,7 +351,7 @@ class TableService:
 
     async def publish_table_state(self, bot: Bot, table: TableState) -> None:
         settings = await db.get_settings()
-        quality = int(settings.get("card_render_quality", 92))
+        quality = min(80, int(settings.get("card_render_quality", 80)))
         xmas = bool(settings.get("christmas_theme", True))
         avatars = await self._collect_avatars(bot, table)
         img_bytes = await render_async(render_table_state, table, avatars, quality, xmas)
@@ -372,8 +374,8 @@ class TableService:
             sent = await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=kb, filename="table.jpg")
         if sent is not None:
             self._last_table_msg[table.table_id] = sent.message_id
-            if prev_msg_id and settings.get("auto_delete_old_tables", True):
-                self._delete_later(bot, table.chat_id, prev_msg_id)
+            if settings.get("auto_delete_old_tables", True):
+                self._track_table_msg(bot, table, sent.message_id)
 
         if table.phase == "PLAYING" and cur and not cur.is_bot:
             self._arm_watchdog(bot, table)
@@ -386,8 +388,18 @@ class TableService:
         else:
             self._cancel_watchdog(table.table_id)
 
-    def _delete_later(self, bot: Bot, chat_id: int, message_id: int) -> None:
+    def _track_table_msg(self, bot: Bot, table: TableState, message_id: int, keep: int = 3) -> None:
+        """Keep the last `keep` table pictures; once a newer one exists, gently delete
+        just the oldest one (a short delay, one at a time) instead of flicker-deleting."""
+        q = self._table_msgs.setdefault(table.table_id, deque())
+        q.append(message_id)
+        while len(q) > keep:
+            self._delete_later(bot, table.chat_id, q.popleft(), delay=2.0)
+
+    def _delete_later(self, bot: Bot, chat_id: int, message_id: int, delay: float = 0.0) -> None:
         async def _del() -> None:
+            if delay:
+                await asyncio.sleep(delay)
             with contextlib.suppress(Exception):
                 await bot.delete_message(chat_id=chat_id, message_id=message_id)
 
@@ -399,7 +411,7 @@ class TableService:
         if seat.is_bot:
             return True
         settings = await db.get_settings()
-        quality = int(settings.get("card_render_quality", 88))
+        quality = min(80, int(settings.get("card_render_quality", 80)))
         chaal = table.required_call_amount(seat)
         img_bytes = await render_async(
             render_player_hand_card,
@@ -429,7 +441,7 @@ class TableService:
             return
         winner_side = "target" if res["loser_id"] == req.user_id else "requester"
         settings = await db.get_settings()
-        quality = int(settings.get("card_render_quality", 88))
+        quality = min(80, int(settings.get("card_render_quality", 80)))
         req_av, tgt_av = await asyncio.gather(
             media_service.get_avatar_bytes(bot, req.user_id),
             media_service.get_avatar_bytes(bot, tgt.user_id),
@@ -470,7 +482,7 @@ class TableService:
     async def _finalize_showdown(self, bot: Bot, table: TableState, result: ShowdownResult) -> None:
         self._cancel_watchdog(table.table_id)
         settings = await db.get_settings()
-        quality = int(settings.get("card_render_quality", 92))
+        quality = min(80, int(settings.get("card_render_quality", 80)))
         xmas = bool(settings.get("christmas_theme", True))
         avatars = await self._collect_avatars(bot, table)
         img_bytes = await render_async(render_showdown_card, table, result, avatars, quality, xmas)
@@ -543,9 +555,11 @@ class TableService:
                 ]
             )
         rebet_kb = InlineKeyboardMarkup(inline_keyboard=rows)
-        await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=rebet_kb, filename="showdown.jpg")
-        if prev_msg_id and settings.get("auto_delete_old_tables", True):
-            self._delete_later(bot, table.chat_id, prev_msg_id)
+        sent_final = await media_service.send_scene(
+            bot, table.chat_id, img_bytes, caption, reply_markup=rebet_kb, filename="showdown.jpg"
+        )
+        if sent_final is not None and settings.get("auto_delete_old_tables", True):
+            self._track_table_msg(bot, table, sent_final.message_id)
         await self.cleanup_table(table.table_id)
 
     async def _maybe_run_bot_turn(self, bot: Bot, table: TableState) -> None:
@@ -631,6 +645,7 @@ class TableService:
         self._table_locks.pop(table_id, None)
         self._pump_locks.pop(table_id, None)
         self._last_table_msg.pop(table_id, None)
+        self._table_msgs.pop(table_id, None)
         table = self.tables.pop(table_id, None)
         if table:
             if self.chat_to_table.get(table.chat_id) == table_id:

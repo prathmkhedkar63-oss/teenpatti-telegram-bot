@@ -349,7 +349,7 @@ def _paste_card_with_shadow(
 
 def _encode_jpeg(img: Image.Image, quality: int = 88) -> bytes:
     buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
+    img.convert("RGB").save(buf, format="JPEG", quality=min(quality, 80))
     return buf.getvalue()
 
 
