@@ -317,7 +317,7 @@ async def _start_bot_match(
 
     table_service.tables[table.table_id] = table
     table_service.chat_to_table[chat_id] = table.table_id
-    await table_service.begin_round(bot, table)
+    await table_service.pump(table, lambda: table_service.begin_round(bot, table))
 
 
 @router.message(Command("play_bot"))
@@ -455,6 +455,30 @@ async def cmd_cancel(message: Message, bot: Bot, is_admin: bool = False) -> None
     await message.answer("🛑 Table cancelled and all active bets refunded.")
 
 
+@router.message(Command("reload"))
+async def cmd_reload(message: Message, bot: Bot, is_admin: bool = False) -> None:
+    if not message.from_user:
+        return
+    table = table_service.get_table_by_chat(message.chat.id)
+    if table is None:
+        await message.answer("ℹ️ No active Teen Patti table in this chat.")
+        return
+
+    allowed = is_admin or message.from_user.id == table.creator_id or table.get_seat(message.from_user.id) is not None
+    if not allowed and message.chat.type in ("group", "supergroup"):
+        try:
+            member = await bot.get_chat_member(message.chat.id, message.from_user.id)
+            allowed = member.status in ("creator", "administrator")
+        except Exception:
+            allowed = False
+    if not allowed:
+        await message.answer("🚫 Only seated players or admins can reload this table.")
+        return
+
+    await message.answer("🔄 Reloading table...")
+    await table_service.reload_table(bot, table)
+
+
 @router.callback_query(F.data.startswith("tp:"))
 async def cb_gameplay(call: CallbackQuery, bot: Bot, is_admin: bool = False) -> None:
     if not call.from_user or not call.message:
@@ -515,6 +539,8 @@ async def _handle_locked_table_action(
             settings = await db.get_settings()
             await table_service.start_lobby_countdown(bot, table, int(settings.get("lobby_countdown_seconds", 30)))
 
+        with contextlib.suppress(Exception):
+            await call.answer("Joined table!")
         await table_service.sync_active_db(table)
         with contextlib.suppress(TelegramBadRequest):
             await call.message.edit_text(
@@ -530,7 +556,6 @@ async def _handle_locked_table_action(
             f"(<b>{len(table.seats)}/8</b>){timer_txt}",
             parse_mode="HTML",
         )
-        await call.answer("Joined table!")
         return
 
     if action == "leave":
@@ -565,7 +590,7 @@ async def _handle_locked_table_action(
             await call.answer("Need at least 2 players to start!", show_alert=True)
             return
         await call.answer("Starting round!")
-        await table_service.begin_round(bot, table)
+        table_service.spawn(table, lambda: table_service.begin_round(bot, table))
         return
 
     if action == "cancel":
@@ -586,53 +611,69 @@ async def _handle_locked_table_action(
                 return
             was_blind = seat.status == "BLIND"
             table.see_cards(uid)
-            ok_dm = await table_service.send_dm_hand(bot, table, seat)
-            if not ok_dm:
-                if was_blind:
-                    seat.status = "BLIND"
-                await call.answer("Could not DM you! Open Bot DM and press /start.", show_alert=True)
-                return
             await call.answer("📩 Secret cards sent to your DM!", show_alert=False)
-            if was_blind:
-                await table_service.publish_table_state(bot, table)
+
+            async def _dm(seat=seat, was_blind=was_blind) -> None:
+                ok_dm = await table_service.send_dm_hand(bot, table, seat)
+                if not ok_dm:
+                    if was_blind:
+                        seat.status = "BLIND"
+                    with contextlib.suppress(Exception):
+                        await bot.send_message(
+                            table.chat_id,
+                            f"⚠️ <b>{html.escape(dname)}</b>, I couldn't DM you! Open the bot DM, press /start, then tap 👁️ See Cards again.",
+                            parse_mode="HTML",
+                        )
+                    return
+                if was_blind:
+                    await table_service.publish_table_state(bot, table)
+
+            table_service.spawn(table, _dm)
             return
 
         if action == "call":
             res = table.bet(uid, is_raise=False)
             await call.answer("Bet placed!")
-            await table_service.handle_post_action(bot, table, res)
+            table_service.spawn(table, lambda res=res: table_service.handle_post_action(bot, table, res))
             return
 
         if action == "raise":
             res = table.bet(uid, is_raise=True)
             await call.answer("Raised!")
-            await table_service.handle_post_action(bot, table, res)
+            table_service.spawn(table, lambda res=res: table_service.handle_post_action(bot, table, res))
             return
 
         if action == "pack":
             res = table.pack(uid)
             await call.answer("Packed 🏳️")
-            await table_service.handle_post_action(bot, table, res)
+            table_service.spawn(table, lambda res=res: table_service.handle_post_action(bot, table, res))
             return
 
         if action == "sideshow":
             table.request_sideshow(uid)
             await call.answer("Sideshow requested!")
-            await table_service.publish_table_state(bot, table)
-            await table_service._maybe_run_bot_turn(bot, table)
+
+            async def _ss_req() -> None:
+                await table_service.publish_table_state(bot, table)
+                await table_service._maybe_run_bot_turn(bot, table)
+
+            table_service.spawn(table, _ss_req)
             return
 
         if action in ("ss_yes", "ss_no"):
             res = table.respond_sideshow(uid, accept=(action == "ss_yes"))
             await call.answer("Sideshow resolved!")
-            await table_service.send_sideshow_duel_dms(bot, table, res)
-            await table_service.handle_post_action(bot, table, res)
+            async def _ss(res=res) -> None:
+                await table_service.send_sideshow_duel_dms(bot, table, res)
+                await table_service.handle_post_action(bot, table, res)
+
+            table_service.spawn(table, _ss)
             return
 
         if action == "show":
             res = table.request_show(uid)
             await call.answer("Showdown! 🃏")
-            await table_service.handle_post_action(bot, table, res)
+            table_service.spawn(table, lambda res=res: table_service.handle_post_action(bot, table, res))
             return
     except ValueError as e:
         await call.answer(str(e), show_alert=True)

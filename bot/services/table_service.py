@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import html
+import logging
 import random
 import time
 from typing import Any
@@ -27,6 +28,9 @@ from game_engine.hand_evaluator import HandCategory, evaluate_hand
 from game_engine.table_engine import Seat, ShowdownResult, TableConfig, TableState
 
 
+logger = logging.getLogger("teenpatti.table")
+
+
 class TableService:
     """Manages active group/DM Teen Patti tables."""
 
@@ -38,6 +42,8 @@ class TableService:
         self._lobby_timers: dict[str, asyncio.Task[Any]] = {}
         self._lobby_deadlines: dict[str, float] = {}
         self._table_locks: dict[str, asyncio.Lock] = {}
+        self._pump_locks: dict[str, asyncio.Lock] = {}
+        self._bg: set[asyncio.Task[Any]] = set()
         self._last_table_msg: dict[str, int] = {}
         self._bot_ais: dict[int, TeenPattiBotAI] = {
             -101: TeenPattiBotAI(personality="balanced"),
@@ -49,6 +55,57 @@ class TableService:
 
     def get_lock(self, table_id: str) -> asyncio.Lock:
         return self._table_locks.setdefault(table_id, asyncio.Lock())
+
+    async def pump(self, table: TableState, coro_fn) -> None:
+        """Run slow work (render/send/bot turns) one-at-a-time per table, OUTSIDE the state lock."""
+        lock = self._pump_locks.setdefault(table.table_id, asyncio.Lock())
+        async with lock:
+            if table.table_id not in self.tables:
+                return
+            try:
+                await coro_fn()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Table pump failed (table %s)", table.table_id)
+
+    def spawn(self, table: TableState, coro_fn) -> None:
+        """Fire-and-forget pump so button taps are answered instantly."""
+        task = asyncio.create_task(self.pump(table, coro_fn))
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+
+    async def reload_table(self, bot: Bot, table: TableState) -> str:
+        """Un-stick a table: drop stale locks/timers, redraw the board, resume bot turns."""
+        tid = table.table_id
+        self._cancel_watchdog(tid)
+        self._table_locks[tid] = asyncio.Lock()
+        self._pump_locks[tid] = asyncio.Lock()
+
+        if table.phase == "LOBBY":
+            msg = await bot.send_message(
+                table.chat_id,
+                self.lobby_text(table),
+                parse_mode="HTML",
+                reply_markup=self.lobby_keyboard(table),
+            )
+            table.message_id = msg.message_id
+            if len(table.seats) >= 2 and not self.has_active_lobby_timer(tid):
+                await self.start_lobby_countdown(bot, table, 15)
+            return "lobby"
+
+        if table.phase in ("PLAYING", "SIDESHOW"):
+            table.turn_started_at = time.monotonic()
+
+            async def _resume() -> None:
+                await self.publish_table_state(bot, table)
+                await self._maybe_run_bot_turn(bot, table)
+
+            self.spawn(table, _resume)
+            return "game"
+
+        await self.cleanup_table(tid)
+        return "closed"
 
     def get_table_by_chat(self, chat_id: int) -> TableState | None:
         tid = self.chat_to_table.get(chat_id)
@@ -181,7 +238,7 @@ class TableService:
                 await asyncio.sleep(seconds)
                 self._lobby_deadlines.pop(table.table_id, None)
                 if table.phase == "LOBBY" and len(table.seats) >= 2:
-                    await self.begin_round(bot, table)
+                    await self.pump(table, lambda: self.begin_round(bot, table))
             except asyncio.CancelledError:
                 pass
 
@@ -195,7 +252,9 @@ class TableService:
 
     def _cancel_watchdog(self, table_id: str) -> None:
         task = self._watchdogs.pop(table_id, None)
-        if task and not task.done():
+        # Never cancel the watchdog that is currently running (it is the one re-arming us):
+        # that was silently aborting the turn hand-off and leaving tables stuck.
+        if task and not task.done() and task is not asyncio.current_task():
             task.cancel()
 
     def _arm_sideshow_watchdog(self, bot: Bot, table: TableState) -> None:
@@ -209,12 +268,15 @@ class TableService:
                     return
                 await asyncio.sleep(timeout)
                 if table.phase == "SIDESHOW" and table.pending_sideshow == req:
-                    res = table.respond_sideshow(req.target_id, accept=False)
-                    await self.handle_post_action(bot, table, res)
+                    async with self.get_lock(table.table_id):
+                        if table.phase != "SIDESHOW" or table.pending_sideshow != req:
+                            return
+                        res = table.respond_sideshow(req.target_id, accept=False)
+                    await self.pump(table, lambda: self.handle_post_action(bot, table, res))
             except asyncio.CancelledError:
                 pass
             except Exception:
-                pass
+                logger.exception("Sideshow watchdog failed")
 
         self._watchdogs[table.table_id] = asyncio.create_task(_watch_ss())
     def _arm_watchdog(self, bot: Bot, table: TableState) -> None:
@@ -229,22 +291,25 @@ class TableService:
                 if timeout > 15:
                     await asyncio.sleep(timeout - 15)
                     if table.phase == "PLAYING" and table.current_seat == cur:
-                        await bot.send_message(
+                        with contextlib.suppress(Exception):
+                          await bot.send_message(
                             table.chat_id,
                             f"⏳ <b>15s left</b> for {self._mention_html(cur)}!",
                             parse_mode="HTML",
-                        )
+                          )
                     await asyncio.sleep(15)
                 else:
                     await asyncio.sleep(timeout)
 
-                if table.phase == "PLAYING" and table.current_seat == cur:
+                async with self.get_lock(table.table_id):
+                    if table.phase != "PLAYING" or table.current_seat != cur:
+                        return
                     res = table.pack(cur.user_id, timed_out=True)
-                    await self.handle_post_action(bot, table, res)
+                await self.pump(table, lambda: self.handle_post_action(bot, table, res))
             except asyncio.CancelledError:
                 pass
             except Exception:
-                pass
+                logger.exception("Turn watchdog failed")
 
         self._watchdogs[table.table_id] = asyncio.create_task(_watch())
 
@@ -303,11 +368,12 @@ class TableService:
         kb = self.sideshow_keyboard(table) if table.phase == "SIDESHOW" else self.gameplay_keyboard(table)
         prev_msg_id = self._last_table_msg.get(table.table_id)
         sent = await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=kb, filename="table.jpg")
+        if sent is None:  # transient network error: retry once so players never lose their buttons
+            sent = await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=kb, filename="table.jpg")
         if sent is not None:
             self._last_table_msg[table.table_id] = sent.message_id
             if prev_msg_id and settings.get("auto_delete_old_tables", True):
-                with contextlib.suppress(Exception):
-                    await bot.delete_message(chat_id=table.chat_id, message_id=prev_msg_id)
+                self._delete_later(bot, table.chat_id, prev_msg_id)
 
         if table.phase == "PLAYING" and cur and not cur.is_bot:
             self._arm_watchdog(bot, table)
@@ -319,6 +385,15 @@ class TableService:
                 self._cancel_watchdog(table.table_id)
         else:
             self._cancel_watchdog(table.table_id)
+
+    def _delete_later(self, bot: Bot, chat_id: int, message_id: int) -> None:
+        async def _del() -> None:
+            with contextlib.suppress(Exception):
+                await bot.delete_message(chat_id=chat_id, message_id=message_id)
+
+        task = asyncio.create_task(_del())
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
 
     async def send_dm_hand(self, bot: Bot, table: TableState, seat: Seat) -> bool:
         if seat.is_bot:
@@ -448,8 +523,7 @@ class TableService:
         )
         await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=rebet_kb, filename="showdown.jpg")
         if prev_msg_id and settings.get("auto_delete_old_tables", True):
-            with contextlib.suppress(Exception):
-                await bot.delete_message(chat_id=table.chat_id, message_id=prev_msg_id)
+            self._delete_later(bot, table.chat_id, prev_msg_id)
         await self.cleanup_table(table.table_id)
 
     async def _maybe_run_bot_turn(self, bot: Bot, table: TableState) -> None:
@@ -458,7 +532,7 @@ class TableService:
                 target = table.get_seat(table.pending_sideshow.target_id)
                 if target is None or not target.is_bot:
                     return
-                await asyncio.sleep(random.uniform(0.8, 1.4))
+                await asyncio.sleep(random.uniform(0.3, 0.6))
                 if table.phase != "SIDESHOW" or table.pending_sideshow is None or table.table_id not in self.tables:
                     return
                 ai = self._bot_ais.get(target.user_id, self._ai)
@@ -475,21 +549,31 @@ class TableService:
             if cur is None or not cur.is_bot:
                 return
 
-            await asyncio.sleep(random.uniform(0.8, 1.5))
+            await asyncio.sleep(random.uniform(0.3, 0.7))
             if table.phase != "PLAYING" or table.current_seat != cur or table.table_id not in self.tables:
                 return
             ai = self._bot_ais.get(cur.user_id, self._ai)
-            action, kwargs = ai.decide_action(table, cur)
+            try:
+                action, kwargs = ai.decide_action(table, cur)
+            except Exception:
+                logger.exception("Bot AI decision failed; packing")
+                action, kwargs = "pack", {}
             if action == "see":
                 table.see_cards(cur.user_id)
                 await self.publish_table_state(bot, table)
                 continue
             elif action == "blind" or action == "chaal":
-                res = table.bet(cur.user_id, is_raise=kwargs.get("is_raise", False))
+                try:
+                    res = table.bet(cur.user_id, is_raise=kwargs.get("is_raise", False))
+                except ValueError:
+                    res = table.pack(cur.user_id)
             elif action == "pack":
                 res = table.pack(cur.user_id)
             elif action == "show":
-                res = table.request_show(cur.user_id)
+                try:
+                    res = table.request_show(cur.user_id)
+                except ValueError:
+                    res = table.pack(cur.user_id)
             elif action == "sideshow":
                 table.request_sideshow(cur.user_id)
                 await self.publish_table_state(bot, table)
@@ -523,6 +607,7 @@ class TableService:
         self._cancel_lobby_timer(table_id)
         self._cancel_watchdog(table_id)
         self._table_locks.pop(table_id, None)
+        self._pump_locks.pop(table_id, None)
         self._last_table_msg.pop(table_id, None)
         table = self.tables.pop(table_id, None)
         if table:

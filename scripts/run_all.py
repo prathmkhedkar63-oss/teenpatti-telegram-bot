@@ -163,6 +163,7 @@ async def register_bot_commands(bot: Bot) -> None:
         BotCommand(command="play_bot", description="Play vs Smart Bot AI (1-4 bots)"),
         BotCommand(command="tournament", description="Host a Sit-n-Go Tournament"),
         BotCommand(command="cancel", description="Cancel active table & refund pot"),
+        BotCommand(command="reload", description="Reload a stuck table"),
         BotCommand(command="daily", description="Claim 24h bonus or rescue chips"),
         BotCommand(command="wallet", description="Check chip balance"),
         BotCommand(command="gift", description="Gift chips to another player"),
@@ -192,7 +193,7 @@ async def main() -> None:
 
     await db.init()
 
-    session = AiohttpSession(limit=10)
+    session = AiohttpSession(limit=100, timeout=30)
     bot = Bot(token=config.bot_token, session=session)
     await register_bot_commands(bot)
     dp = Dispatcher()

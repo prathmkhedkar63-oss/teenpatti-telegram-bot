@@ -11,6 +11,7 @@ Designed for low-RAM (<512 MB) deployments:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import os
 import shutil
@@ -52,6 +53,8 @@ class HybridDatabase:
         self._locks: dict[str, asyncio.Lock] = {name: asyncio.Lock() for name in COLLECTIONS}
         self._pg_pool: Any = None
         self._initialized = False
+        self._pending: dict[str, bytes] = {}
+        self._flusher: asyncio.Task[None] | None = None
 
     def _file_path(self, collection: str) -> Path:
         return self.data_dir / f"{collection}.json"
@@ -110,7 +113,55 @@ class HybridDatabase:
 
         self._initialized = True
 
+    async def _flush_loop(self) -> None:
+        try:
+            while self._pending:
+                await asyncio.sleep(0.4)
+                await self.flush()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            self._flusher = None
+
+    async def flush(self) -> None:
+        """Write pending collections to disk/PG off the event loop."""
+        if not self._pending:
+            return
+        batch, self._pending = self._pending, {}
+
+        def _write_all() -> None:
+            for name, raw in batch.items():
+                self._write_atomic(self._file_path(name), raw)
+
+        try:
+            await asyncio.to_thread(_write_all)
+        except Exception:
+            for name, raw in batch.items():
+                self._pending.setdefault(name, raw)
+            raise
+        if self._pg_pool is not None:
+            for name, raw in batch.items():
+                try:
+                    async with self._pg_pool.acquire() as conn:
+                        await conn.execute(
+                            """
+                            INSERT INTO kv_collections (name, payload, updated_at)
+                            VALUES ($1, $2::jsonb, $3)
+                            ON CONFLICT (name) DO UPDATE
+                            SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at
+                            """,
+                            name,
+                            raw.decode("utf-8"),
+                            time.time(),
+                        )
+                except Exception:
+                    pass
+
     async def close(self) -> None:
+        if self._flusher is not None:
+            self._flusher.cancel()
+        with contextlib.suppress(Exception):
+            await self.flush()
         if self._pg_pool is not None:
             await self._pg_pool.close()
             self._pg_pool = None
@@ -195,22 +246,12 @@ class HybridDatabase:
                 self._last_access[collection] = time.monotonic()
                 return False
 
-            self._write_atomic(self._file_path(collection), raw)
-            if self._pg_pool is not None:
+            # Write-behind: disk/fsync happens in a worker thread, never blocking gameplay.
+            self._pending[collection] = raw
+            if self._flusher is None or self._flusher.done():
                 try:
-                    async with self._pg_pool.acquire() as conn:
-                        await conn.execute(
-                            """
-                            INSERT INTO kv_collections (name, payload, updated_at)
-                            VALUES ($1, $2::jsonb, $3)
-                            ON CONFLICT (name) DO UPDATE
-                            SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at
-                            """,
-                            collection,
-                            raw.decode("utf-8"),
-                            time.time(),
-                        )
-                except Exception:
+                    self._flusher = asyncio.get_running_loop().create_task(self._flush_loop())
+                except RuntimeError:
                     pass
 
             self._hashes[collection] = digest

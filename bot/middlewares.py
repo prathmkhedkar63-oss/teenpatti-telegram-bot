@@ -120,12 +120,12 @@ class RateLimitMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        # Turn spam control: 0.6s double-tap debounce on Teen Patti gameplay buttons
+        # Turn spam control: 0.3s double-tap debounce on Teen Patti gameplay buttons
         if isinstance(event, CallbackQuery) and event.data and event.data.startswith("tp:"):
             if event.from_user:
                 now_tp = time.monotonic()
                 uid_tp = event.from_user.id
-                if (now_tp - self._last_tp_click.get(uid_tp, 0.0)) < 0.6:
+                if (now_tp - self._last_tp_click.get(uid_tp, 0.0)) < 0.3:
                     await event.answer("⏳ Easy! Processing your previous tap...", show_alert=False)
                     return None
                 self._last_tp_click[uid_tp] = now_tp

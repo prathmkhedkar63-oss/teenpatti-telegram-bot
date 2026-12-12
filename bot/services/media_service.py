@@ -47,6 +47,13 @@ class MediaService:
                 return data
             self._avatars.pop(user_id, None)
 
+        try:
+            return await asyncio.wait_for(self._fetch_avatar(bot, user_id, now), timeout=1.5)
+        except Exception:
+            self._avatars[user_id] = (None, now + 60.0)  # don't retry for a minute
+            return None
+
+    async def _fetch_avatar(self, bot: Bot, user_id: int, now: float) -> bytes | None:
         avatar_bytes: bytes | None = None
         try:
             photos = await bot.get_user_profile_photos(user_id, limit=1)
