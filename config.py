@@ -35,6 +35,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "christmas_theme": True,
     "action_classic_deal": True,
     "daily_reminder_enabled": True,
+    # Fun features (Christmas update)
+    "spin_enabled": True,
+    "spin_cooldown_hours": 24,
+    "santa_gifts_enabled": True,
+    "santa_gift_chance": 0.25,
+    "santa_daily_cap": 3,
+    "table_emotes_enabled": True,
     "last_daily_reminder_date": "",
     # Table Rules
     "default_boot": 100,

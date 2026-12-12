@@ -40,7 +40,10 @@ def _mode_select_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def _config_keyboard(cfg: TableConfig, allow_custom_boot: bool) -> InlineKeyboardMarkup:
+SEED_PRESETS = (0, 500, 1000, 5000)
+
+
+def _config_keyboard(cfg: TableConfig, allow_custom_boot: bool, allow_seed: bool = True) -> InlineKeyboardMarkup:
     boot_presets = [50, 100, 500, 1000, 5000]
     row_boot = [
         InlineKeyboardButton(
@@ -66,11 +69,21 @@ def _config_keyboard(cfg: TableConfig, allow_custom_boot: bool) -> InlineKeyboar
         )
         for m in (64, 128, 256, 0)
     ]
+    seed_row = [
+        InlineKeyboardButton(
+            text=("✅ " if cfg.seed_pot == v else "") + ("🌱 No Seed" if v == 0 else f"🌱 Seed {v:,}"),
+            callback_data=f"cfg:seed:{v}",
+        )
+        for v in SEED_PRESETS
+    ]
+    rows = [row_boot, row_boot2]
+    if allow_seed:
+        rows.append(seed_row)
+    rows.append(pl_row)
+    rows.append([InlineKeyboardButton(text="✏️ Custom Pot Limit", callback_data="cfg:custom:plimit")])
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            row_boot,
-            row_boot2,
-            pl_row,
+            *rows,
             [
                 InlineKeyboardButton(text="🚀 Open Lobby", callback_data="cfg:open"),
                 InlineKeyboardButton(text="⬅️ Change Mode", callback_data="cfg:start"),
@@ -81,13 +94,17 @@ def _config_keyboard(cfg: TableConfig, allow_custom_boot: bool) -> InlineKeyboar
 
 def _config_text(cfg: TableConfig) -> str:
     pl_txt = "No Limit" if cfg.pot_limit_multiplier == 0 else f"{cfg.pot_limit:,} ({cfg.pot_limit_multiplier}×)"
+    seed_txt = f"{cfg.seed_pot:,}" if cfg.seed_pot > 0 else "None"
+    example = cfg.boot_amount * 4 + cfg.seed_pot
     return (
         f"⚙️ <b>Setup Table — {cfg.variation.upper()}</b>\n\n"
         f"• <b>Boot / Pot Entry:</b> <code>{cfg.boot_amount:,}</code> 🪙\n"
+        f"• <b>Starting Pot:</b> boot × players + seed  (4 players = <code>{example:,}</code>)\n"
+        f"• <b>Seed Pot (host adds):</b> <code>{seed_txt}</code>\n"
+        f"• <b>Pot Limit:</b> <code>{pl_txt}</code> — game auto-Shows when the pot reaches it\n"
         f"• <b>Max Chaal:</b> <code>{cfg.max_chaal:,}</code> ({cfg.max_chaal_multiplier}×)\n"
-        f"• <b>Pot Limit:</b> <code>{pl_txt}</code>\n"
         f"• <b>Max Blind Rounds:</b> <code>{cfg.max_blind_rounds or 'Unlimited'}</code>\n\n"
-        "<i>Pick your Boot amount &amp; tap 🚀 Open Lobby:</i>"
+        "<i>Pick Boot, Seed &amp; Pot Limit, then tap 🚀 Open Lobby:</i>"
     )
 
 
@@ -156,6 +173,7 @@ async def _open_lobby_message(
     await table_service.sync_active_db(table)
 
     settings = await db.get_settings()
+    table_service.xmas = bool(settings.get("christmas_theme", True))
     countdown = int(settings.get("lobby_countdown_seconds", 30))
     await table_service.start_lobby_countdown(bot, table, countdown)
 
@@ -240,16 +258,29 @@ async def cb_config(call: CallbackQuery, bot: Bot) -> None:
         cfg.boot_amount = int(parts[2])
     elif action == "pl":
         cfg.pot_limit_multiplier = int(parts[2])
+    elif action == "seed":
+        if not settings.get("allow_seed_pot", True):
+            await call.answer("Seed pot is disabled by the admin.", show_alert=True)
+            return
+        cfg.seed_pot = max(0, int(parts[2]))
     elif action == "custom":
+        if parts[2] not in ("boot", "seed", "plimit"):
+            await call.answer()
+            return
         _CUSTOM_INPUT_WAIT[key] = parts[2]
+        label = {"boot": "BOOT", "seed": "SEED POT", "plimit": "POT LIMIT"}[parts[2]]
         await call.message.answer(
-            f"✏️ Reply with your custom <b>BOOT</b> chip amount (number):",
+            f"✏️ Reply with your custom <b>{label}</b> chip amount (number):",
             parse_mode="HTML",
         )
         await call.answer()
         return
 
-    kb = _config_keyboard(cfg, allow_custom_boot=bool(settings.get("allow_custom_boot", True)))
+    kb = _config_keyboard(
+        cfg,
+        allow_custom_boot=bool(settings.get("allow_custom_boot", True)),
+        allow_seed=bool(settings.get("allow_seed_pot", True)),
+    )
     await call.message.edit_text(_config_text(cfg), parse_mode="HTML", reply_markup=kb)
     await call.answer()
 
@@ -269,8 +300,17 @@ async def handle_custom_cfg_input(message: Message) -> None:
     if field_name == "boot":
         min_b, max_b = int(settings.get("min_boot", 10)), int(settings.get("max_boot", 50000))
         cfg.boot_amount = max(min_b, min(max_b, val))
+    elif field_name == "seed":
+        cfg.seed_pot = max(0, min(val, int(settings.get("max_boot", 50000)) * 10))
+    elif field_name == "plimit":
+        # Host enters the pot limit in chips; it is stored as a multiple of the boot.
+        cfg.pot_limit_multiplier = max(2, min(1000, round(val / max(1, cfg.boot_amount))))
 
-    kb = _config_keyboard(cfg, allow_custom_boot=bool(settings.get("allow_custom_boot", True)))
+    kb = _config_keyboard(
+        cfg,
+        allow_custom_boot=bool(settings.get("allow_custom_boot", True)),
+        allow_seed=bool(settings.get("allow_seed_pot", True)),
+    )
     await message.answer(_config_text(cfg), parse_mode="HTML", reply_markup=kb)
 
 
@@ -566,6 +606,11 @@ async def cb_gameplay(call: CallbackQuery, bot: Bot, is_admin: bool = False) -> 
     table = table_service.get_table(tid)
     if table is None:
         await call.answer("⚠️ This table has already finished.", show_alert=True)
+        return
+
+    if action == "emo":
+        err = await table_service.send_emote(bot, table, uid, parts[3] if len(parts) >= 4 else "", dname)
+        await call.answer(err or "Sent!", show_alert=bool(err and "seated" in err))
         return
 
     async with table_service.get_lock(tid):

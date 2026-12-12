@@ -14,22 +14,63 @@ from typing import Any
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.services.economy_service import economy_service
+from bot.services.economy_service import BADGES, economy_service
 from bot.services.media_service import media_service
 from database.json_manager import db
 from game_engine.bot_ai import TeenPattiBotAI
 from game_engine.card_renderer import (
     render_async,
     render_player_hand_card,
+    render_santa_card,
     render_showdown_card,
     render_sideshow_card,
     render_table_state,
 )
-from game_engine.hand_evaluator import HandCategory, evaluate_hand
+from game_engine.hand_evaluator import EvaluatedHand, HandCategory, evaluate_hand
 from game_engine.table_engine import Seat, ShowdownResult, TableConfig, TableState
 
 
 logger = logging.getLogger("teenpatti.table")
+
+# code -> (emoji, line shown in chat). The Santa one is only offered on Christmas theme.
+EMOTES: dict[str, tuple[str, str]] = {
+    "cool": ("😎", "Too easy!"),
+    "mad": ("😡", "Seriously?!"),
+    "lol": ("🤣", "Haha!"),
+    "fire": ("🔥", "I'm on fire!"),
+    "santa": ("🎅", "Ho ho ho!"),
+}
+EMOTE_COOLDOWN_SECONDS = 5.0
+
+
+def hand_strength_hint(ev: EvaluatedHand, variation: str) -> tuple[str, str]:
+    """Return (strength label, short advice) for a beginner-friendly DM hint."""
+    cat = int(ev.category)
+    if variation == "muflis":
+        # Lower is better: a low High Card is the dream hand.
+        if cat == int(HandCategory.HIGH_CARD):
+            top = ev.tiebreak[0] if ev.tiebreak else 14
+            if top <= 8:
+                return "🔥 Monster (in Muflis)", "Very low cards — bet with confidence!"
+            return "💪 Good (in Muflis)", "Low cards are good here. Keep playing."
+        if cat == int(HandCategory.PAIR):
+            return "🙂 Okay (in Muflis)", "A pair is mid-strength in Muflis."
+        return "😬 Weak (in Muflis)", "High-ranking hands lose in Muflis. Be careful or pack."
+    if cat >= int(HandCategory.PURE_SEQUENCE):
+        return "🔥 Monster", "Almost unbeatable — raise and build the pot!"
+    if cat == int(HandCategory.SEQUENCE):
+        return "💪 Very strong", "Great hand. Bet confidently."
+    if cat == int(HandCategory.COLOR):
+        return "👍 Strong", "Good hand. Keep betting."
+    if cat == int(HandCategory.PAIR):
+        pair_rank = ev.tiebreak[0] if ev.tiebreak else 2
+        if pair_rank >= 11:
+            return "🙂 Decent+", "High pair. Worth playing."
+        return "🤔 Medium", "Low pair. Play carefully against big raises."
+    top = ev.tiebreak[0] if ev.tiebreak else 2
+    if top >= 14:
+        return "😐 Weak+", "Ace high only. Don't over-bet."
+    return "😬 Weak", "High card only. Consider packing if the bets get big."
 
 
 class TableService:
@@ -45,6 +86,8 @@ class TableService:
         self._table_locks: dict[str, asyncio.Lock] = {}
         self._pump_locks: dict[str, asyncio.Lock] = {}
         self._bg: set[asyncio.Task[Any]] = set()
+        self.xmas: bool = True  # refreshed from settings whenever a table is shown
+        self._emote_cd: dict[int, float] = {}
         self._last_table_msg: dict[str, int] = {}
         self._table_msgs: dict[str, deque[int]] = {}
         self._bot_ais: dict[int, TeenPattiBotAI] = {
@@ -127,6 +170,38 @@ class TableService:
         except Exception:
             return False
 
+    def emote_row(self, table: TableState) -> list[InlineKeyboardButton]:
+        codes = [c for c in EMOTES if c != "santa" or self.xmas]
+        return [
+            InlineKeyboardButton(text=EMOTES[c][0], callback_data=f"tp:emo:{table.table_id}:{c}")
+            for c in codes
+        ]
+
+    async def send_emote(self, bot: Bot, table: TableState, user_id: int, code: str, name: str) -> str | None:
+        """Post a quick reaction in the group. Returns an error text, or None on success."""
+        settings = await db.get_settings()
+        if not settings.get("table_emotes_enabled", True):
+            return "Emotes are disabled."
+        if code not in EMOTES:
+            return "Unknown emote."
+        if table.get_seat(user_id) is None:
+            return "Only seated players can use emotes."
+        now = time.monotonic()
+        if now - self._emote_cd.get(user_id, 0.0) < EMOTE_COOLDOWN_SECONDS:
+            return "Slow down! Try again in a few seconds."
+        self._emote_cd[user_id] = now
+        emoji, line = EMOTES[code]
+        try:
+            msg = await bot.send_message(
+                table.chat_id,
+                f"{emoji} <b>{html.escape(name)}</b>: {line}",
+                parse_mode="HTML",
+            )
+            self._delete_later(bot, table.chat_id, msg.message_id, delay=20.0)
+        except Exception:
+            return "Couldn't send the emote."
+        return None
+
     def lobby_keyboard(self, table: TableState) -> InlineKeyboardMarkup:
         tid = table.table_id
         return InlineKeyboardMarkup(
@@ -173,7 +248,7 @@ class TableService:
         if can_sh:
             row2.append(InlineKeyboardButton(text="🃏 Show", callback_data=f"tp:show:{tid}"))
 
-        return InlineKeyboardMarkup(inline_keyboard=[row1, row2])
+        return InlineKeyboardMarkup(inline_keyboard=[row1, row2, self.emote_row(table)])
 
     def sideshow_keyboard(self, table: TableState) -> InlineKeyboardMarkup:
         tid = table.table_id
@@ -182,17 +257,20 @@ class TableService:
                 [
                     InlineKeyboardButton(text="✅ Accept Sideshow", callback_data=f"tp:ss_yes:{tid}"),
                     InlineKeyboardButton(text="❌ Decline", callback_data=f"tp:ss_no:{tid}"),
-                ]
+                ],
+                self.emote_row(table),
             ]
         )
 
     def lobby_text(self, table: TableState) -> str:
+        head = "🎄 <b>CHRISTMAS TEEN PATTI LOBBY</b> 🎅" if self.xmas else "🃏 <b>TEEN PATTI LOBBY</b>"
         lines = [
-            f"🃏 <b>TEEN PATTI LOBBY</b>  |  Mode: <b>{table.config.variation.upper()}</b>",
+            f"{head}  |  Mode: <b>{table.config.variation.upper()}</b>",
             f"🪙 Boot: <b>{table.config.boot_amount:,}</b>  •  Pot Limit: <b>{table.config.pot_limit:,}</b>"
             if table.config.pot_limit > 0
             else f"🪙 Boot: <b>{table.config.boot_amount:,}</b>  •  Pot Limit: <b>No Limit</b>",
-            f"💰 Projected Starting Pot: <b>{table.projected_starting_pot():,}</b>",
+            f"💰 Projected Starting Pot: <b>{table.projected_starting_pot():,}</b>"
+            + (f"  (🌱 Seed {table.config.seed_pot:,})" if table.config.seed_pot > 0 else ""),
             f"👥 Seated ({len(table.seats)}/8):",
         ]
         for i, s in enumerate(table.seats, start=1):
@@ -353,6 +431,7 @@ class TableService:
         settings = await db.get_settings()
         quality = min(80, int(settings.get("card_render_quality", 80)))
         xmas = bool(settings.get("christmas_theme", True))
+        self.xmas = xmas
         avatars = await self._collect_avatars(bot, table)
         img_bytes = await render_async(render_table_state, table, avatars, quality, xmas)
 
@@ -363,8 +442,11 @@ class TableService:
             turn_line = f"🤝 {self._mention_html(tgt)} — accept or decline Sideshow ({rem_s}s)!" if tgt else ""
         else:
             turn_line = f"⏳ Turn: {self._mention_html(cur)} ({rem_s}s)" if cur else ""
+        limit = table.config.pot_limit
+        pot_txt = f"{table.pot:,} / {limit:,}" if limit > 0 else f"{table.pot:,}"
+        icon = "🎄" if xmas else "🃏"
         caption = (
-            f"🃏 <b>Teen Patti ({table.config.variation.upper()})</b>  •  Pot: <b>{table.pot:,}</b>\n"
+            f"{icon} <b>Teen Patti ({table.config.variation.upper()})</b>  •  Pot: <b>{pot_txt}</b>\n"
             f"{table.last_action_text}\n{turn_line}"
         )
         kb = self.sideshow_keyboard(table) if table.phase == "SIDESHOW" else self.gameplay_keyboard(table)
@@ -424,9 +506,15 @@ class TableService:
             quality,
         )
         cards_txt = "  ".join(c.display for c in seat.cards)
+        hukam_rank = table.hukam_card.rank if table.hukam_card else None
+        ev = evaluate_hand(seat.cards, table.config.variation, hukam_rank)
+        strength, advice = hand_strength_hint(ev, table.config.variation)
         caption = (
             f"🔐 <b>Your Secret Hand</b> ({table.config.variation.upper()})\n"
             f"Cards: <b>{cards_txt}</b>\n"
+            f"💡 You have: <b>{ev.label}</b>\n"
+            f"📊 Strength: <b>{strength}</b>\n"
+            f"<i>{advice}</i>\n"
             f"Pot: <b>{table.pot:,}</b>  •  Chaal: <b>{chaal:,}</b>"
         )
         msg = await media_service.send_scene(bot, seat.user_id, img_bytes, caption, filename="hand.jpg")
@@ -488,6 +576,7 @@ class TableService:
         img_bytes = await render_async(render_showdown_card, table, result, avatars, quality, xmas)
 
         # Persist wallet payouts & career stats
+        badge_lines: list[str] = []
         for s in table.seats:
             if s.is_bot:
                 continue
@@ -497,14 +586,19 @@ class TableService:
             net = payout - s.total_bet
             ev = result.hand_evals.get(s.user_id)
             hit_trail = bool(ev and ev.category == HandCategory.TRAIL)
-            await economy_service.record_round_result(
+            new_badges = await economy_service.record_round_result(
                 s.user_id,
                 won=won,
                 pot=result.total_pot,
                 net_delta=net,
                 hit_trail=hit_trail,
                 variation=table.config.variation,
+                won_blind=bool(won and s.status == "BLIND"),
+                start_chips=s.chips - payout + s.total_bet,
             )
+            for b in new_badges:
+                emoji = BADGES.get(b, ("🏅", ""))[0]
+                badge_lines.append(f"{emoji} <b>{html.escape(s.display_name)}</b> unlocked <b>{b}</b>!")
 
         winners_str = ", ".join(html.escape(s.display_name) for s in table.seats if s.user_id in result.winners)
         hukam_rank = table.hukam_card.rank if table.hukam_card else None
@@ -525,8 +619,9 @@ class TableService:
                 for uid in result.winners
                 if uid in by_id
             ) + "\n"
+        trophy = "🎄🏆" if xmas else "🏆"
         caption = (
-            f"🏆 <b>SHOWDOWN WINNER: {winners_str}</b>\n"
+            f"{trophy} <b>SHOWDOWN WINNER: {winners_str}</b>\n"
             f"💰 Pot Won: <b>{result.total_pot:,} 🪙</b>  •  <i>{result.reason}</i>\n"
             f"{pay_lines}\n"
             + "\n".join(hand_lines)
@@ -560,7 +655,48 @@ class TableService:
         )
         if sent_final is not None and settings.get("auto_delete_old_tables", True):
             self._track_table_msg(bot, table, sent_final.message_id)
+        try:
+            await self._post_round_extras(bot, table, result, badge_lines, settings, xmas)
+        except Exception:
+            logger.exception("Post-round extras failed (table %s)", table.table_id)
         await self.cleanup_table(table.table_id)
+
+    async def _post_round_extras(
+        self,
+        bot: Bot,
+        table: TableState,
+        result: ShowdownResult,
+        badge_lines: list[str],
+        settings: dict[str, Any],
+        xmas: bool,
+    ) -> None:
+        """Rivalry stats, badge announcements and the random Santa gift."""
+        humans = [s for s in table.seats if not s.is_bot and len(s.cards) == 3]
+        await economy_service.record_rivalry([s.user_id for s in humans], set(result.winners))
+
+        if badge_lines:
+            with contextlib.suppress(Exception):
+                await bot.send_message(table.chat_id, "\n".join(badge_lines), parse_mode="HTML")
+
+        if not (xmas and settings.get("santa_gifts_enabled", True) and humans):
+            return
+        chance = float(settings.get("santa_gift_chance", 0.25))
+        if random.random() >= chance:
+            return
+        lucky = random.choice(humans)
+        amount = await economy_service.grant_santa_gift(lucky.user_id)
+        if amount <= 0:
+            return
+        quality = min(80, int(settings.get("card_render_quality", 80)))
+        img = await render_async(render_santa_card, lucky.display_name, amount, quality)
+        caption = (
+            f"🎅 <b>Ho Ho Ho!</b> Santa dropped a gift for "
+            f"<a href='tg://user?id={lucky.user_id}'>{html.escape(lucky.display_name)}</a>!\n"
+            f"🎁 <b>+{amount:,}</b> 🪙 added to your wallet. Merry Christmas! 🎄"
+        )
+        sent = await media_service.send_scene(bot, table.chat_id, img, caption, filename="santa.jpg")
+        if sent is not None and settings.get("auto_delete_old_tables", True):
+            self._delete_later(bot, table.chat_id, sent.message_id, delay=90.0)
 
     async def _maybe_run_bot_turn(self, bot: Bot, table: TableState) -> None:
         while table.phase in ("PLAYING", "SIDESHOW"):

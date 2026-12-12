@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import html
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from bot.services.economy_service import economy_service
+from bot.services.economy_service import BADGES, economy_service
 from bot.services.media_service import media_service
 from database.json_manager import db
-from game_engine.card_renderer import render_async, render_leaderboard_card, render_player_card
+from game_engine.card_renderer import render_async, render_leaderboard_card, render_player_card, render_rivalry_card
 
 router = Router(name="common")
 
@@ -63,7 +64,9 @@ def _rules_kb(page: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[buttons])
 
 
-def build_start_hub(user_name: str, chips: int, bot_username: str, is_dm: bool) -> tuple[str, InlineKeyboardMarkup]:
+def build_start_hub(
+    user_name: str, chips: int, bot_username: str, is_dm: bool, xmas: bool = False
+) -> tuple[str, InlineKeyboardMarkup]:
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(text="🃏 Start Game", callback_data="cfg:start"),
@@ -77,17 +80,23 @@ def build_start_hub(user_name: str, chips: int, bot_username: str, is_dm: bool) 
             InlineKeyboardButton(text="📖 Rules", callback_data="rules:0"),
             InlineKeyboardButton(text="💰 Wallet", callback_data="quick:wallet"),
         ],
-        [InlineKeyboardButton(text="📚 Full Guide", callback_data="guide:menu")],
+        [
+            InlineKeyboardButton(text="🎡 Lucky Spin", callback_data="quick:spin"),
+            InlineKeyboardButton(text="📚 Full Guide", callback_data="guide:menu"),
+        ],
     ]
     if is_dm and bot_username:
         rows.append(
             [InlineKeyboardButton(text="➕ Add Bot to Group", url=f"https://t.me/{bot_username}?startgroup=true")]
         )
+    title = "🎄 <b>Teen Patti Christmas Casino</b> 🎅" if xmas else "🃏 <b>Teen Patti Casino Hub</b>"
+    extra = "\n🎁 <i>Santa may drop a free gift after any round!</i>" if xmas else ""
     text = (
-        f"🃏 <b>Teen Patti Casino Hub</b>\n\n"
+        f"{title}\n\n"
         f"👋 Welcome, <b>{user_name}</b>!\n"
         f"🪙 Chip Balance: <b>{chips:,}</b>\n\n"
         "Tap <b>🃏 Start Game</b> below to pick a mode, set the Boot/Pot, and open a table right here!"
+        f"{extra}"
     )
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -105,7 +114,8 @@ async def cmd_start(message: Message, bot: Bot) -> None:
         dm_opened=True if is_dm else None,
     )
     me = await bot.get_me()
-    text, kb = build_start_hub(user.full_name, info["chips"], me.username or "", is_dm)
+    xmas = bool((await db.get_settings()).get("christmas_theme", True))
+    text, kb = build_start_hub(user.full_name, info["chips"], me.username or "", is_dm, xmas)
     await message.answer(text, parse_mode="HTML", reply_markup=kb)
 
 
@@ -116,7 +126,8 @@ async def cb_start_home(call: CallbackQuery, bot: Bot) -> None:
     is_dm = call.message.chat.type == "private"
     chips = await economy_service.get_chips(call.from_user.id)
     me = await bot.get_me()
-    text, kb = build_start_hub(call.from_user.full_name, chips, me.username or "", is_dm)
+    xmas = bool((await db.get_settings()).get("christmas_theme", True))
+    text, kb = build_start_hub(call.from_user.full_name, chips, me.username or "", is_dm, xmas)
     await call.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
     await call.answer()
 
@@ -140,7 +151,10 @@ async def cmd_help(message: Message) -> None:
         "• /daily — Claim 24h bonus (with streak) or rescue top-up\n"
         "• /wallet, /gift @user &lt;amount&gt;\n"
         "• /card, /profile, /stats, /history, /leaderboard, /rules\n"
-        "• /guide — Full gameplay guide for all modes (with buttons)",
+        "• /guide — Full gameplay guide for all modes (with buttons)\n"
+        "• /spin — Free Lucky Spin every 24h\n"
+        "• /badges — Your achievements\n"
+        "• /vs @user — Head-to-head record with a friend",
         parse_mode="HTML",
     )
 
@@ -236,9 +250,14 @@ async def cmd_profile_card(message: Message, bot: Bot) -> None:
         quality,
     )
     st = info["stats"]
+    earned = [b for b in BADGES if b in set(st.get("achievements", []))]
+    badge_line = (
+        f"\n🏅 Badges {len(earned)}/{len(BADGES)}: " + " ".join(BADGES[b][0] for b in earned) if earned else ""
+    )
     caption = (
         f"🃏 <b>{u.full_name}</b>\n"
         f"🪙 Chips: <b>{info['chips']:,}</b>  •  🎮 Games: <b>{st['games_played']}</b>  •  🏆 Wins: <b>{st['games_won']}</b>"
+        f"{badge_line}"
     )
     await media_service.send_scene(bot, message.chat.id, img_bytes, caption, filename="career.jpg")
 
@@ -277,3 +296,130 @@ async def cmd_leaderboard(message: Message, bot: Bot) -> None:
     for i, r in enumerate(top[:10], start=1):
         lines.append(f"{i}. <b>{r['display_name']}</b> — {r['chips']:,} 🪙 ({r['games_won']} wins)")
     await media_service.send_scene(bot, message.chat.id, img_bytes, "\n".join(lines), filename="leaderboard.jpg")
+
+
+# ---------------------------------------------------------------------------
+# Lucky Spin
+# ---------------------------------------------------------------------------
+async def _run_spin(user_id: int, name: str, username: str, reply_target: Message) -> None:
+    await economy_service.ensure_user(user_id, username=username, display_name=name)
+    settings = await db.get_settings()
+    xmas = bool(settings.get("christmas_theme", True))
+    ok, _prize, bal, msg = await economy_service.claim_spin(user_id)
+    if not ok:
+        await reply_target.answer(msg, parse_mode="HTML")
+        return
+    wheel = "🎄🎅🎁⭐" if xmas else "🎰🎲🃏💎"
+    sent = await reply_target.answer(f"🎡 <b>Spinning...</b> {wheel}", parse_mode="HTML")
+    await asyncio.sleep(1.2)
+    final = f"{'🎄' if xmas else '🎡'} <b>{html.escape(name)}</b>\n{msg}\n🪙 Balance: <b>{bal:,}</b>"
+    try:
+        await sent.edit_text(final, parse_mode="HTML")
+    except Exception:
+        await reply_target.answer(final, parse_mode="HTML")
+
+
+@router.message(Command("spin"))
+async def cmd_spin(message: Message) -> None:
+    if not message.from_user:
+        return
+    u = message.from_user
+    await _run_spin(u.id, u.full_name, u.username or "", message)
+
+
+@router.callback_query(F.data == "quick:spin")
+async def cb_quick_spin(call: CallbackQuery) -> None:
+    if not call.from_user or not call.message:
+        await call.answer()
+        return
+    await call.answer()
+    u = call.from_user
+    await _run_spin(u.id, u.full_name, u.username or "", call.message)
+
+
+# ---------------------------------------------------------------------------
+# Badges
+# ---------------------------------------------------------------------------
+@router.message(Command("badges", "achievements"))
+async def cmd_badges(message: Message) -> None:
+    if not message.from_user:
+        return
+    u = message.from_user
+    info = await economy_service.ensure_user(u.id, username=u.username or "", display_name=u.full_name)
+    got = set(info["stats"].get("achievements", []))
+    lines = [f"🏅 <b>{html.escape(u.full_name)}'s Badges</b> ({len([b for b in BADGES if b in got])}/{len(BADGES)})\n"]
+    for name, (emoji, how) in BADGES.items():
+        if name in got:
+            lines.append(f"{emoji} <b>{name}</b> — {how}")
+        else:
+            lines.append(f"🔒 <i>{name}</i> — {how}")
+    await message.answer("\n".join(lines), parse_mode="HTML")
+
+
+# ---------------------------------------------------------------------------
+# Head-to-head rivalry card
+# ---------------------------------------------------------------------------
+@router.message(Command("vs", "rival"))
+async def cmd_vs(message: Message, bot: Bot) -> None:
+    if not message.from_user or not message.text:
+        return
+    me = message.from_user
+    parts = message.text.split()
+    target_id: int | None = None
+    target_name = ""
+    if message.reply_to_message and message.reply_to_message.from_user:
+        t = message.reply_to_message.from_user
+        if not t.is_bot:
+            target_id, target_name = t.id, t.full_name
+    elif len(parts) >= 2:
+        found = await economy_service.find_user_by_query(parts[1])
+        if found:
+            target_id = int(found["user_id"])
+            target_name = found.get("display_name") or found.get("username") or f"Player {target_id}"
+    if target_id is None:
+        await message.answer(
+            "Usage: <code>/vs @username</code> or reply to a player with <code>/vs</code>",
+            parse_mode="HTML",
+        )
+        return
+    if target_id == me.id:
+        await message.answer("😅 You can't have a rivalry with yourself!")
+        return
+
+    rec = await economy_service.get_rivalry(me.id, target_id)
+    if rec["games"] == 0:
+        await message.answer(f"🤝 No rounds played together with <b>{html.escape(target_name)}</b> yet. Start a table!", parse_mode="HTML")
+        return
+
+    settings = await db.get_settings()
+    quality = int(settings.get("card_render_quality", 88))
+    xmas = bool(settings.get("christmas_theme", True))
+    av_a, av_b = await asyncio.gather(
+        media_service.get_avatar_bytes(bot, me.id),
+        media_service.get_avatar_bytes(bot, target_id),
+        return_exceptions=True,
+    )
+    img = await render_async(
+        render_rivalry_card,
+        me.full_name,
+        target_name,
+        rec["a_wins"],
+        rec["b_wins"],
+        rec["games"],
+        av_a if isinstance(av_a, bytes) else None,
+        av_b if isinstance(av_b, bytes) else None,
+        quality,
+        xmas,
+    )
+    me_n, tg_n = html.escape(me.full_name), html.escape(target_name)
+    lead = (
+        f"🏆 {me_n} leads!" if rec["a_wins"] > rec["b_wins"]
+        else f"🏆 {tg_n} leads!" if rec["b_wins"] > rec["a_wins"]
+        else "🤝 All square!"
+    )
+    caption = (
+        f"⚔️ <b>{me_n}</b> vs <b>{tg_n}</b>\n"
+        f"🎮 Rounds together: <b>{rec['games']}</b>  •  {me_n}: <b>{rec['a_wins']}</b>  •  "
+        f"{tg_n}: <b>{rec['b_wins']}</b>\n{lead}"
+    )
+    await media_service.send_scene(bot, message.chat.id, img, caption, filename="vs.jpg")

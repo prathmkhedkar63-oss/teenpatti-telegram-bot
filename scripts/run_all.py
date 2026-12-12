@@ -184,6 +184,9 @@ async def register_bot_commands(bot: Bot) -> None:
         BotCommand(command="history", description="View your last 10 rounds"),
         BotCommand(command="leaderboard", description="Top 10 richest players"),
         BotCommand(command="guide", description="Full gameplay guide for all modes"),
+        BotCommand(command="spin", description="Free Lucky Spin (every 24h)"),
+        BotCommand(command="badges", description="Your achievements & badges"),
+        BotCommand(command="vs", description="Head-to-head record vs a friend"),
         BotCommand(command="rules", description="5-page Teen Patti rulebook"),
         BotCommand(command="help", description="List bot commands"),
     ]

@@ -1116,6 +1116,105 @@ def render_leaderboard_card(
     return _encode_jpeg(canvas, quality=quality)
 
 
+def render_rivalry_card(
+    name_a: str,
+    name_b: str,
+    a_wins: int,
+    b_wins: int,
+    games: int,
+    avatar_a: bytes | None = None,
+    avatar_b: bytes | None = None,
+    quality: int = 88,
+    christmas_theme: bool = True,
+) -> bytes:
+    """Head-to-head 'VS' card for /vs."""
+    _touch_render()
+    w, h = 960, 520
+    inner, outer = ((120, 18, 30), (24, 6, 12)) if christmas_theme else ((26, 40, 74), (7, 11, 20))
+    canvas = _radial_bg(w, h, inner, outer)
+    draw = ImageDraw.Draw(canvas)
+    if christmas_theme:
+        import random as _rnd
+
+        _r = _rnd.Random(11)
+        for _ in range(60):
+            fx, fy, fr = _r.randint(30, w - 30), _r.randint(30, h - 30), _r.choice((2, 2, 3, 4))
+            draw.ellipse((fx - fr, fy - fr, fx + fr, fy + fr), fill=(255, 255, 255))
+    draw.rounded_rectangle((18, 18, w - 18, h - 18), radius=26, outline="#D4AF37", width=3)
+
+    title = "CHRISTMAS RIVALRY" if christmas_theme else "HEAD TO HEAD"
+    draw.text((w // 2, 52), title, fill="#FDE68A", font=get_font(30, bold=True), anchor="mm")
+
+    cy = 215
+    for cx, nm, av in ((200, name_a, avatar_a), (w - 200, name_b, avatar_b)):
+        clean = _clean_name(nm)
+        circ = _make_circular_avatar(av, clean, 150)
+        draw.ellipse((cx - 80, cy - 80, cx + 80, cy + 80), outline="#D4AF37", width=4)
+        canvas.paste(circ, (cx - 75, cy - 75), circ)
+        font = _fit_font(draw, clean, 260, 26, bold=True)
+        draw.text((cx, cy + 112), clean, fill="#F8FAFC", font=font, anchor="mm")
+
+    draw.text((w // 2, cy - 10), "VS", fill="#FDE68A", font=get_font(64, bold=True), anchor="mm")
+    draw.text((w // 2, cy + 50), f"{games} rounds", fill="#CBD5E1", font=get_font(18, bold=True), anchor="mm")
+
+    # Win counts + share bar
+    draw.text((200, 372), str(a_wins), fill="#34D399", font=get_font(54, bold=True), anchor="mm")
+    draw.text((w - 200, 372), str(b_wins), fill="#34D399", font=get_font(54, bold=True), anchor="mm")
+    draw.text((200, 410), "WINS", fill="#94A3B8", font=get_font(14, bold=True), anchor="mm")
+    draw.text((w - 200, 410), "WINS", fill="#94A3B8", font=get_font(14, bold=True), anchor="mm")
+
+    bx0, bx1, by0, by1 = 120, w - 120, 440, 466
+    draw.rounded_rectangle((bx0, by0, bx1, by1), radius=13, fill="#1E293B")
+    total = a_wins + b_wins
+    if total > 0:
+        split = bx0 + int((bx1 - bx0) * a_wins / total)
+        if a_wins:
+            draw.rounded_rectangle((bx0, by0, max(bx0 + 14, split), by1), radius=13, fill="#10B981")
+        if b_wins:
+            draw.rounded_rectangle((min(bx1 - 14, split), by0, bx1, by1), radius=13, fill="#EF4444")
+    draw.text(
+        (w // 2, 490),
+        f"Draws / split pots: {max(0, games - a_wins - b_wins)}",
+        fill="#94A3B8",
+        font=get_font(14, bold=False),
+        anchor="mm",
+    )
+    return _encode_jpeg(canvas, quality=quality)
+
+
+def render_santa_card(name: str, amount: int, quality: int = 88) -> bytes:
+    """Festive 'Santa dropped a gift' card."""
+    import random as _random
+
+    _touch_render()
+    w, h = 900, 480
+    canvas = _radial_bg(w, h, (170, 22, 34), (52, 5, 12))
+    draw = ImageDraw.Draw(canvas)
+
+    rnd = _random.Random(amount * 7 + len(name))
+    for _ in range(70):
+        x, y, r = rnd.randint(0, w), rnd.randint(0, h), rnd.choice((2, 2, 3, 4))
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=(255, 255, 255))
+    draw.rounded_rectangle((18, 18, w - 18, h - 18), radius=26, outline="#D4AF37", width=3)
+
+    # Gift box
+    bx, by, bw, bh = 120, 190, 220, 190
+    draw.rectangle((bx, by + 40, bx + bw, by + bh), fill="#15803D", outline="#BBF7D0", width=3)
+    draw.rectangle((bx - 14, by + 10, bx + bw + 14, by + 52), fill="#16A34A", outline="#BBF7D0", width=3)
+    draw.rectangle((bx + bw // 2 - 16, by + 10, bx + bw // 2 + 16, by + bh), fill="#FACC15")
+    draw.polygon([(bx + bw // 2, by + 10), (bx + bw // 2 - 62, by - 38), (bx + bw // 2 - 8, by - 8)], fill="#FACC15")
+    draw.polygon([(bx + bw // 2, by + 10), (bx + bw // 2 + 62, by - 38), (bx + bw // 2 + 8, by - 8)], fill="#EAB308")
+
+    clean = _clean_name(name)
+    draw.text((w - 60, 78), "HO HO HO!", fill="#FDE68A", font=get_font(48, bold=True), anchor="rm")
+    draw.text((w - 60, 135), "SANTA DROPPED A GIFT FOR", fill="#FECACA", font=get_font(20, bold=True), anchor="rm")
+    draw.text((w - 60, 185), clean, fill="#FFFFFF", font=get_font(34, bold=True), anchor="rm")
+    draw.rounded_rectangle((w - 420, 245, w - 60, 335), radius=22, fill=(15, 23, 42, 230), outline="#D4AF37", width=3)
+    draw.text((w - 240, 290), f"+{amount:,}", fill="#FACC15", font=get_font(44, bold=True), anchor="mm")
+    draw.text((w - 60, 372), "FREE CHIPS  -  MERRY CHRISTMAS!", fill="#FDE68A", font=get_font(18, bold=True), anchor="rm")
+    return _encode_jpeg(canvas, quality=quality)
+
+
 async def render_async(fn: Callable[..., bytes], *args: Any, **kwargs: Any) -> bytes:
     """Run any Pillow render function on the bounded 2-worker ThreadPoolExecutor."""
     loop = asyncio.get_running_loop()
