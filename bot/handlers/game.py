@@ -274,6 +274,59 @@ async def handle_custom_cfg_input(message: Message) -> None:
     await message.answer(_config_text(cfg), parse_mode="HTML", reply_markup=kb)
 
 
+def _bot_mode_keyboard(uid: int, boot: int, bots: int) -> InlineKeyboardMarkup:
+    def b(label: str, var: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=label, callback_data=f"bm:s:{var}:{boot}:{bots}:{uid}")
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [b("🃏 Classic", "classic"), b("🔄 Muflis", "muflis")],
+            [b("🔥 AK47", "ak47"), b("👑 Hukam", "hukam")],
+        ]
+    )
+
+
+async def _send_bot_mode_picker(bot: Bot, chat_id: int, uid: int, boot: int, bots: int) -> None:
+    await bot.send_message(
+        chat_id,
+        "🤖 <b>Play vs Bots</b>\n\nChoose a game mode:",
+        parse_mode="HTML",
+        reply_markup=_bot_mode_keyboard(uid, boot, bots),
+    )
+
+
+@router.callback_query(F.data.startswith("bm:"))
+async def cb_bot_mode(call: CallbackQuery, bot: Bot) -> None:
+    if not call.from_user or not call.message:
+        return
+    parts = (call.data or "").split(":")
+    u = call.from_user
+    chat_id = call.message.chat.id
+    try:
+        if parts[1] == "menu" and len(parts) >= 4:
+            await call.answer()
+            await _send_bot_mode_picker(bot, chat_id, u.id, int(parts[2]), int(parts[3]))
+            return
+        if parts[1] == "s" and len(parts) >= 6:
+            var, boot, bots, owner = parts[2], int(parts[3]), int(parts[4]), int(parts[5])
+            if owner != u.id:
+                await call.answer("Only the player who opened this can choose.", show_alert=True)
+                return
+            if var not in VARIATIONS:
+                await call.answer()
+                return
+            await call.answer(f"{var.upper()} selected!")
+            with contextlib.suppress(Exception):
+                await call.message.delete()
+            await _start_bot_match(
+                bot, chat_id, u.id, u.username or "", u.full_name, boot or None, var, bot_count=bots
+            )
+            return
+    except (ValueError, IndexError):
+        pass
+    await call.answer()
+
+
 async def _start_bot_match(
     bot: Bot,
     chat_id: int,
@@ -339,6 +392,9 @@ async def cmd_play_bot(message: Message, bot: Bot) -> None:
                 boot_arg = val
         elif p.lower() in VARIATIONS:
             var_arg = p.lower()
+    if var_arg is None:
+        await _send_bot_mode_picker(bot, message.chat.id, message.from_user.id, boot_arg or 0, bot_count)
+        return
     await _start_bot_match(
         bot,
         message.chat.id,
@@ -394,15 +450,7 @@ async def cb_quick_play_bot(call: CallbackQuery, bot: Bot) -> None:
     if not call.from_user or not call.message:
         return
     await call.answer()
-    await _start_bot_match(
-        bot,
-        call.message.chat.id,
-        call.from_user.id,
-        call.from_user.username or "",
-        call.from_user.full_name,
-        None,
-        None,
-    )
+    await _send_bot_mode_picker(bot, call.message.chat.id, call.from_user.id, 0, 1)
 
 
 @router.callback_query(F.data == "quick:tournament")
@@ -499,6 +547,20 @@ async def cb_gameplay(call: CallbackQuery, bot: Bot, is_admin: bool = False) -> 
         await call.answer("Opening new lobby!")
         cfg = await _build_default_config(boot_override=boot_v, var_override=var_v)
         await _open_lobby_message(bot, call.message.chat.id, uid, uname, dname, cfg)
+        return
+
+    if action == "rematch" and len(parts) >= 5:
+        await call.answer("Rematch!")
+        await _start_bot_match(
+            bot,
+            call.message.chat.id,
+            uid,
+            uname,
+            dname,
+            int(parts[2]),
+            parts[3],
+            bot_count=int(parts[4]),
+        )
         return
 
     table = table_service.get_table(tid)

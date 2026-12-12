@@ -511,16 +511,29 @@ class TableService:
             + "\n".join(hand_lines)
         )
         prev_msg_id = self._last_table_msg.get(table.table_id)
-        rebet_kb = InlineKeyboardMarkup(
-            inline_keyboard=[
+        bot_count = sum(1 for x in table.seats if x.is_bot)
+        boot_v, var_v = table.config.boot_amount, table.config.variation
+        rows = []
+        if bot_count:
+            rows.append(
                 [
                     InlineKeyboardButton(
-                        text=f"🔄 Play Again ({table.config.boot_amount:,} {table.config.variation.upper()})",
-                        callback_data=f"tp:rebet:{table.config.boot_amount}:{table.config.variation}",
+                        text=f"🤖 Rematch vs Bots ({boot_v:,} {var_v.upper()})",
+                        callback_data=f"tp:rematch:{boot_v}:{var_v}:{bot_count}",
                     )
                 ]
-            ]
-        )
+            )
+            rows.append([InlineKeyboardButton(text="🎛️ Change Mode", callback_data=f"bm:menu:{boot_v}:{bot_count}")])
+        else:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=f"🔄 Play Again ({boot_v:,} {var_v.upper()})",
+                        callback_data=f"tp:rebet:{boot_v}:{var_v}",
+                    )
+                ]
+            )
+        rebet_kb = InlineKeyboardMarkup(inline_keyboard=rows)
         await media_service.send_scene(bot, table.chat_id, img_bytes, caption, reply_markup=rebet_kb, filename="showdown.jpg")
         if prev_msg_id and settings.get("auto_delete_old_tables", True):
             self._delete_later(bot, table.chat_id, prev_msg_id)

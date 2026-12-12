@@ -231,40 +231,21 @@ class TableState:
             f"Round #{self.round_number} started! Boot {self.config.boot_amount:,} collected."
         )
 
-    def _deal_action_classic(self, max_attempts: int = 60) -> None:
-        """100% fair symmetric rejection sampling for exciting multi-hand Classic deals.
+    def _deal_action_classic(self, max_draws: int = 2) -> None:
+        """Mild, fair boost: if EVERY seat got a plain high card, re-shuffle once.
 
-        Evaluates only the symmetric multiset of hand categories across all seats (never
-        favoring any seat, user ID, or bot) so 2-3 players get competing strong hands
-        (Pair+ / Color+ / Sequence+ / Trail) while using a real 52-card deck.
+        The rule looks only at the symmetric set of hands (never at a seat, user or bot),
+        so every seat keeps identical odds. It nudges pairs/colors/sequences/trails up a
+        little without forcing strong hands, so weak hands and bluffing still exist.
         """
         n_seats = len(self.seats)
-        min_strong = min(2, n_seats)
-        min_premium = 2 if n_seats >= 4 else 1
-
-        best_score = (-1, -1)
-        best_hands: list[list[Card]] = []
-        best_deck: Deck | None = None
-
-        for _ in range(max_attempts):
+        for _ in range(max(1, max_draws)):
             deck = Deck(shuffle=True)
             hands = [deck.deal(3) for _ in range(n_seats)]
-            cats = [evaluate_hand(h, "classic").category for h in hands]
-            premium_cnt = sum(1 for c in cats if c >= HandCategory.COLOR)
-            strong_cnt = sum(1 for c in cats if c >= HandCategory.PAIR)
-
-            score = (premium_cnt, strong_cnt)
-            if score > best_score:
-                best_score = score
-                best_hands = hands
-                best_deck = deck
-
-            if strong_cnt >= min_strong and premium_cnt >= min_premium:
+            if any(evaluate_hand(h, "classic").category > HandCategory.HIGH_CARD for h in hands):
                 break
-
-        if best_deck is not None:
-            self._deck = best_deck
-        for seat, hand in zip(self.seats, best_hands):
+        self._deck = deck
+        for seat, hand in zip(self.seats, hands):
             seat.cards = hand
 
     def _ensure_valid_turn_index(self) -> None:
