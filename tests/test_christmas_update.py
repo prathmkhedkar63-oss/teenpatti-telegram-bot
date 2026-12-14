@@ -199,3 +199,57 @@ async def test_full_showdown_with_santa_badges_and_rivalry(monkeypatch, tmp_path
     assert rival["games"] == 1 and (rival["a_wins"] + rival["b_wins"]) == 1
     assert table.table_id not in svc.tables
     assert winner_id in (1, 2)
+
+
+@pytest.mark.asyncio
+async def test_after_game_only_result_stays(monkeypatch, tmp_path):
+    import asyncio
+    from collections import deque
+
+    import bot.services.economy_service as e_mod
+    import bot.services.media_service as m_mod
+    import bot.services.table_service as ts_mod
+
+    test_db = HybridDatabase(data_dir=tmp_path, database_url="")
+    await test_db.init()
+    for mod in (e_mod, ts_mod, m_mod):
+        monkeypatch.setattr(mod, "db", test_db)
+
+    async def fake_scene(self, bot, chat_id, image_bytes, caption, reply_markup=None, filename="x.jpg"):
+        class _M:
+            message_id = 999  # the final result message
+
+        return _M()
+
+    async def no_avatar(self, bot, uid):
+        return None
+
+    monkeypatch.setattr(m_mod.MediaService, "send_scene", fake_scene)
+    monkeypatch.setattr(m_mod.MediaService, "get_avatar_bytes", no_avatar)
+    monkeypatch.setattr(ts_mod.random, "random", lambda: 0.99)  # no Santa
+
+    deleted: list[int] = []
+
+    class _Bot(_FakeBot):
+        async def delete_message(self, chat_id, message_id):
+            deleted.append(message_id)
+            return True
+
+    eco = e_mod.economy_service
+    await eco.ensure_user(1, "a", "Alice")
+    await eco.ensure_user(2, "b", "Bob")
+    svc = TableService()
+    table = TableState.create(chat_id=7, creator_id=1, config=TableConfig(boot_amount=100))
+    table.join_seat(1, "a", "Alice", 10000)
+    table.join_seat(2, "b", "Bob", 10000)
+    table.message_id = 10  # lobby message
+    svc.tables[table.table_id] = table
+    svc.chat_to_table[7] = table.table_id
+    svc._table_msgs[table.table_id] = deque([11, 12, 13])  # table pictures
+    svc._aux_msgs[table.table_id] = [14]  # "15s left" warning
+    table.start_round()
+    res = table.pack(table.current_seat.user_id)
+    await svc.handle_post_action(_Bot(), table, res)
+    await asyncio.sleep(1.8)
+    assert set(deleted) == {10, 11, 12, 13, 14}
+    assert 999 not in deleted  # final result stays

@@ -90,6 +90,7 @@ class TableService:
         self._emote_cd: dict[int, float] = {}
         self._last_table_msg: dict[str, int] = {}
         self._table_msgs: dict[str, deque[int]] = {}
+        self._aux_msgs: dict[str, list[int]] = {}  # "15s left" warnings etc.
         self._bot_ais: dict[int, TeenPattiBotAI] = {
             -101: TeenPattiBotAI(personality="balanced"),
             -102: TeenPattiBotAI(personality="aggressive"),
@@ -372,11 +373,12 @@ class TableService:
                     await asyncio.sleep(timeout - 15)
                     if table.phase == "PLAYING" and table.current_seat == cur:
                         with contextlib.suppress(Exception):
-                          await bot.send_message(
-                            table.chat_id,
-                            f"⏳ <b>15s left</b> for {self._mention_html(cur)}!",
-                            parse_mode="HTML",
-                          )
+                            warn = await bot.send_message(
+                                table.chat_id,
+                                f"⏳ <b>15s left</b> for {self._mention_html(cur)}!",
+                                parse_mode="HTML",
+                            )
+                            self._aux_msgs.setdefault(table.table_id, []).append(warn.message_id)
                     await asyncio.sleep(15)
                 else:
                     await asyncio.sleep(timeout)
@@ -477,6 +479,23 @@ class TableService:
         q.append(message_id)
         while len(q) > keep:
             self._delete_later(bot, table.chat_id, q.popleft(), delay=2.0)
+
+    def _purge_table_messages(self, bot: Bot, table: TableState, keep_id: int | None = None) -> None:
+        """Delete every message this table produced (lobby, table pictures, timer warnings)
+        except `keep_id` (the final result). Deletions are staggered to avoid flood limits."""
+        ids: list[int] = []
+        if table.message_id:
+            ids.append(table.message_id)
+        ids.extend(self._table_msgs.get(table.table_id, ()))
+        ids.extend(self._aux_msgs.get(table.table_id, ()))
+        seen: set[int] = set()
+        n = 0
+        for mid in ids:
+            if mid in seen or mid == keep_id:
+                continue
+            seen.add(mid)
+            self._delete_later(bot, table.chat_id, mid, delay=0.3 + 0.25 * n)
+            n += 1
 
     def _delete_later(self, bot: Bot, chat_id: int, message_id: int, delay: float = 0.0) -> None:
         async def _del() -> None:
@@ -653,8 +672,9 @@ class TableService:
         sent_final = await media_service.send_scene(
             bot, table.chat_id, img_bytes, caption, reply_markup=rebet_kb, filename="showdown.jpg"
         )
-        if sent_final is not None and settings.get("auto_delete_old_tables", True):
-            self._track_table_msg(bot, table, sent_final.message_id)
+        if settings.get("auto_delete_old_tables", True):
+            # Only the final result stays in the chat: clear lobby + all table pictures + warnings.
+            self._purge_table_messages(bot, table, keep_id=sent_final.message_id if sent_final else None)
         try:
             await self._post_round_extras(bot, table, result, badge_lines, settings, xmas)
         except Exception:
@@ -676,7 +696,9 @@ class TableService:
 
         if badge_lines:
             with contextlib.suppress(Exception):
-                await bot.send_message(table.chat_id, "\n".join(badge_lines), parse_mode="HTML")
+                bmsg = await bot.send_message(table.chat_id, "\n".join(badge_lines), parse_mode="HTML")
+                if settings.get("auto_delete_old_tables", True):
+                    self._delete_later(bot, table.chat_id, bmsg.message_id, delay=60.0)
 
         if not (xmas and settings.get("santa_gifts_enabled", True) and humans):
             return
@@ -782,6 +804,7 @@ class TableService:
         self._pump_locks.pop(table_id, None)
         self._last_table_msg.pop(table_id, None)
         self._table_msgs.pop(table_id, None)
+        self._aux_msgs.pop(table_id, None)
         table = self.tables.pop(table_id, None)
         if table:
             if self.chat_to_table.get(table.chat_id) == table_id:
